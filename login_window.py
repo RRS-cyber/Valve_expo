@@ -1,0 +1,80 @@
+from PySide6.QtWidgets import QDialog, QMessageBox, QApplication
+from PySide6.QtGui import QPixmap
+from PySide6.QtSql import QSqlQuery
+from PySide6.QtCore import Qt
+from ui.login_window_ui import Ui_LoginWindow
+from Styles import AppStyle  # Подключение стиля
+import bcrypt  # Для хэшей
+import os
+
+class LoginWindow(QDialog, Ui_LoginWindow):
+    def __init__(self, db):
+        super().__init__()
+        self.setupUi(self)
+        AppStyle.apply_to_widget(self)  # Стиль
+
+        screen = QApplication.primaryScreen().geometry()
+        self.move(
+            (screen.width() - self.width()) // 2,
+            (screen.height() - self.height()) // 2 + 100  # +100px вниз
+        )
+
+        self.db = db  # База данных
+        self.user = None  # Залогиненный пользователь
+
+        # === ЗАПОЛНЯЕМ ФИО ИЗ БД ===
+        query = QSqlQuery(self.db.db)
+        query.exec("SELECT fio FROM users ORDER BY fio")
+        while query.next():
+            self.comboBoxFIO.addItem(query.value(0))
+
+        # === ЛОГОТИП С ПРОПОРЦИЯМИ ===
+        logo_path = os.path.join(os.path.dirname(__file__), "logo.png")
+        if os.path.exists(logo_path):
+            pixmap = QPixmap(logo_path)
+            if not pixmap.isNull():
+                # Масштабируем до 120x120, сохраняя пропорции
+                scaled_pixmap = pixmap.scaled(
+                    100, 100,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                self.labelLogo.setPixmap(scaled_pixmap)
+            else:
+                self.labelLogo.setText("Ошибка загрузки")
+        else:
+            self.labelLogo.setText("logo.png не найден")
+
+        self.btnLogin.clicked.connect(self.login)  # Вход
+        self.btnViewMode.clicked.connect(self.view_mode)  # Просмотр
+
+        # === ЦЕНТРИРОВАНИЕ ===
+        screen = QApplication.primaryScreen().geometry()
+        self.move((screen.width() - self.width()) // 2, (screen.height() - self.height()) // 2 + 100)
+
+        self.btnLogin.clicked.connect(self.login)
+        self.btnViewMode.clicked.connect(self.view_mode)
+
+
+    def login(self):  # Аутентификация
+        fio = self.comboBoxFIO.currentText()
+        password = self.lineEditPassword.text().strip()
+        if not fio or not password:
+            QMessageBox.warning(self, "Ошибка", "Введите ФИО и пароль")
+            return
+
+        query = QSqlQuery(self.db.db)
+        query.prepare("SELECT fio, password, role FROM users WHERE fio = ?")
+        query.bindValue(0, fio)
+        query.exec()
+        if query.next():
+            stored_password = query.value(1)
+            if bcrypt.checkpw(password.encode('utf-8'), stored_password.encode('utf-8')):
+                self.user = {"fio": fio, "role": query.value(2)}
+                self.accept()  # Закрываем с OK
+                return
+        QMessageBox.warning(self, "Ошибка", "Неверные ФИО или пароль")
+
+    def view_mode(self):  # Режим просмотра
+        self.user = {"fio": "Viewer", "role": "viewer"}
+        self.accept()  # Закрываем с OK

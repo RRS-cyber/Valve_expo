@@ -1,0 +1,20 @@
+# Базы данных
+*.db
+*.sqlite
+*.sqlite3
+valve_expo.db
+
+# Виртуальное окружение
+.venv/
+venv/
+
+# Кэши Python
+__pycache__/
+*.pyc
+
+# Старые версии и кэши
+OLD_version/
+py_cache_/
+
+# Сгенерированные UI (если ты конвертируешь .ui → .py автоматически)
+*_ui.py
