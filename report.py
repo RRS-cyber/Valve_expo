@@ -3,27 +3,65 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+import os
 
 def generate_pdf(report_data, output_path):
-    data = report_data.get_report_data()  # Теперь правильно, так как report_data — экземпляр TestReportData
-    basic = data['basic_params']
-    tech = data['tech_task']
-    control = data['control_data']
-    cycles = data['cycles_data']
-    analysis = data['analysis_data']
-    test = data['test_data']
+
+    # Регистрируем шрифт с поддержкой кириллицы
+    font_path = os.path.join(os.path.dirname(__file__), "fonts", "DejaVuSans.ttf")  # Из папки fonts внутри проекта вытягиваем файл "DejaVuSans.ttf"
+    pdfmetrics.registerFont(TTFont('DejaVuSans', font_path))
+
+    # Теперь используем этот шрифт везде
+    styles = getSampleStyleSheet()
+    styles['Heading1'].fontName = 'DejaVuSans'
+    styles['Normal'].fontName = 'DejaVuSans'
+    styles['BodyText'].fontName = 'DejaVuSans' 
+
+    # Создаём кастомный стиль для заголовков русского текста
+    russian_style_heading = ParagraphStyle(
+        'Russian',
+        parent=styles['Normal'],
+        fontName='DejaVuSans',
+        fontSize=12,
+        leading=12,
+        alignment=0  # 0-left, 1-center, 2-right
+    )
+
+    # Создаём кастомный стиль для основного русского текста
+    russian_style = ParagraphStyle(
+        'Russian',
+        parent=styles['Normal'],
+        fontName='DejaVuSans',
+        fontSize=10,
+        leading=12,
+        alignment=0  # 0-left, 1-center, 2-right
+    )
+
+    data = report_data.get_report_data()    # Вызываем report_data.get_report_data() → получаем словарь data.
+    
+    # Разбираем data на части:
+    basic = data['basic_params']            # basic = data['basic_params'] (DN, PN, номер, статус и т.д.)
+    tech = data['tech_task']                # tech = data['tech_task'] (цель, объекты, фото конструкции)
+    control = data['control_data']          # control = data['control_data'] (таблицы входного/промежуточного/выходного контроля)
+    cycles = data['cycles_data']            # cycles = data['cycles_data'] (циклы нагружения)
+    control = data['control_data']          # 
+    analysis = data['analysis_data']        # analysis = data['analysis_data'] (анализ + фото)
+    conclusion = data['conclusion']         # conclusion = текст заключения
 
     print(f"Генерация PDF с данными: DN={basic['dn']}, PN={basic['pn']}, Date={basic['date_start']}")
     doc = SimpleDocTemplate(output_path, pagesize=A4)
     elements = []
     styles = getSampleStyleSheet()
-    heading = styles['Heading1']
-    normal = styles['Normal']
+    heading = russian_style_heading 
+    normal = russian_style
     indented = ParagraphStyle('indented', parent=normal, leftIndent=5*mm)
 
     # Заголовок
-    elements.append(Paragraph(f"Протокол испытаний № _ крана DN {basic['dn']} PN {basic['pn']}", heading))
+    elements.append(Paragraph(f"Протокол испытаний № {basic['num']}", ParagraphStyle('Heading1', fontName='DejaVuSans', fontSize=14, spaceAfter=12)))
     elements.append(Paragraph(f"Дата проведения испытаний: {basic['date_start']} – {basic['date_end']}", normal))
+    elements.append(Paragraph(f"Кран DN {basic['dn']} PN {basic['pn']}", ParagraphStyle('Heading1', fontName='DejaVuSans', fontSize=14, spaceAfter=12)))
     elements.append(Spacer(1, 12))
 
     # Цель
@@ -32,12 +70,15 @@ def generate_pdf(report_data, output_path):
 
     # Объект
     elements.append(Paragraph("Объект испытания", heading))
-    object_text = f"Испытаниям подвергался кран DN {basic['dn']} PN {basic['pn']}, укомплектованный {', '.join(tech['object_items'])}. Особенностью конструкции поданной на испытания было: {tech['construction_features']['text']}"
+    # object_text = f"Испытаниям подвергался кран DN {basic['dn']} PN {basic['pn']}, укомплектованный {', '.join(tech['object_items'])}. Особенностью конструкции поданной на испытания было: {tech['construction_features']['text']}"
+    object_list = [f"{row[0]} ({row[1]})" for row in tech['object_items'] if len(row) >= 2]
+    object_str = ', '.join(object_list) if object_list else "—"
+    object_text = f"Испытаниям подвергался кран DN {basic['dn']} PN {basic['pn']}, укомплектованный {object_str}. Особенностью конструкции поданной на испытания было: {tech['construction_text']}"
     elements.append(Paragraph(object_text, normal))
 
     # Фото особенностей (по 3 в ряд)
-    if tech['construction_features']['photos']:
-        photo_rows = [tech['construction_features']['photos'][i:i+3] for i in range(0, len(tech['construction_features']['photos']), 3)]
+    if tech['construction_photos']:
+        photo_rows = [tech['construction_photos'][i:i+3] for i in range(0, len(tech['construction_photos']), 3)]
         for row in photo_rows:
             photo_table_data = []
             for path in row:
@@ -55,8 +96,8 @@ def generate_pdf(report_data, output_path):
 
     # Условия
     elements.append(Paragraph("Условия испытания", heading))
-    env = "вода" if basic['method'] == "Гидравлический" else "воздух"
-    elements.append(Paragraph(f"Среда: {env}", normal))
+    # env = "вода" if basic['method'] == "Гидравлический" else "воздух"
+    # elements.append(Paragraph(f"Среда: {env}", normal))
     elements.append(Paragraph(f"Давление испытания: {basic['pn']}", normal))
     elements.append(Paragraph(f"Температура среды: {basic['temp']} ºС", normal))
 
@@ -65,15 +106,15 @@ def generate_pdf(report_data, output_path):
     elements.append(Paragraph(tech['tasks'], normal))
 
     # Методы контроля
-    elements.append(Paragraph("Методы контроля герметичности на этапах проведения испытания:", heading))
-    for idx, line in enumerate(test['method_text'], 1):
-        elements.append(Paragraph(f"{idx}. {line}", normal))
+    # elements.append(Paragraph("Методы контроля герметичности на этапах проведения испытания:", heading))
+    # for idx, line in enumerate(test['method_text'], 1):
+    #    elements.append(Paragraph(f"{idx}. {line}", normal))
 
     # Результаты (таблицы)
     elements.append(Paragraph("Результаты проведенных испытаний", heading))
     criterion = Paragraph("Критерий исправного состояния: - отсутствие видимой пузырьковой утечки на всём времени замера герметичности (не менее 180 с)<br/>перед замером необходимо провести выдержку на давлении испытания (не менее 300 с)", normal)
 
-    for idx, (table_name, table_data) in enumerate(test['control_tables'].items(), 1):
+    for idx, (table_name, table_data) in enumerate(control.items(), 1):
         elements.append(Paragraph(f"Таблица {idx} {table_name.capitalize()} контроль", heading))
         elements.append(criterion)
         if table_data:  # Проверяем, не пустая ли таблица
@@ -88,8 +129,8 @@ def generate_pdf(report_data, output_path):
 
     # Анализ
     elements.append(Paragraph("Анализ результатов испытаний", heading))
-    if test['analysis']['photos']:
-        photo_rows = [test['analysis']['photos'][i:i+3] for i in range(0, len(test['analysis']['photos']), 3)]
+    if analysis['analysis_photos']:
+        photo_rows = [analysis['analysis_photos'][i:i+3] for i in range(0, len(analysis['analysis_photos']), 3)]
         for row in photo_rows:
             photo_table_data = []
             for path in row:
@@ -104,11 +145,11 @@ def generate_pdf(report_data, output_path):
                 photo_table.setStyle(TableStyle([('ALIGN', (0,0), (-1,-1), 'CENTER'), ('VALIGN', (0,0), (-1,-1), 'MIDDLE')]))
                 elements.append(photo_table)
             elements.append(Spacer(1, 12))
-    elements.append(Paragraph(test['analysis']['text'], normal))
+    elements.append(Paragraph(analysis['analysis_text'], normal))
 
     # Заключение
     elements.append(Paragraph("Заключение", heading))
-    elements.append(Paragraph(test['conclusion'], normal))
+    elements.append(Paragraph(conclusion, normal))
 
     print(f"Содержимое elements: {[type(elem).__name__ for elem in elements]}")  # Отладка типов
     try:

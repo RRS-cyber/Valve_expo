@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass
 )
 from PySide6.QtGui import QPixmap, QIcon
-from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QEvent
+from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
 from PySide6.QtCore import Signal
 from ui.detail_window_ui import Ui_DetailWindow
@@ -182,6 +182,10 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.btnAddLink.clicked.connect(self.on_add_link_clicked)
         if hasattr(self, 'btnRemoveLink'):
             self.btnRemoveLink.clicked.connect(self.on_remove_link_clicked)
+        
+        #Подключаем двойной клик по связи в окне связанных экспериментов — открывает выбранный эксперимент
+        if hasattr(self, 'listWidgetLinks'):
+            self.listWidgetLinks.itemDoubleClicked.connect(self.on_link_double_clicked)
         
         # Заполнение списков пользователями
         self._load_users_to_combobox(self.comboBoxIssuedBy)
@@ -569,19 +573,37 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 self.load_links()
 
     def load_links(self):
-        """Загружает список связанных тестов в listWidgetLinks"""
-        if hasattr(self, 'listWidgetLinks') and self.test_id:
-            self.listWidgetLinks.clear()
-            links = self._parent.db.get_links(self.test_id)  # type: ignore[attr-defined]
-            for id, num, name, date in links:
-                item = QListWidgetItem(f"{num} - {name} ({date})")
-                item.setData(Qt.UserRole, id)  # Храним ID для удаления  # type: ignore[attr-defined]
-                self.listWidgetLinks.addItem(item)
+            """Загружает список связанных тестов в listWidgetLinks с новым форматом"""
+            if hasattr(self, 'listWidgetLinks') and self.test_id:
+                self.listWidgetLinks.clear()
+                links = self._parent.db.get_links(self.test_id)  # type: ignore[attr-defined]
+                for test_id, num, name, date_start, dn, pn, date_end, status in links:  # Добавил dn, pn, date_end, status
+                    # Форматируем дату окончания
+                    if date_end:
+                        formatted_end = QDate.fromString(date_end, "yyyy-MM-dd").toString("dd.MM.yyyy")
+                    else:
+                        formatted_end = "не завершено"
+                    
+                    # Формируем строку
+                    text = f"{num} ---- DN{dn} PN{pn} ---- {name} ---- (Дата окончания испытания: {formatted_end}) ---- [Статус испытания: {status}]"
+                    
+                    item = QListWidgetItem(text)
+                    item.setData(Qt.UserRole, test_id)  # type: ignore[attr-defined]
+                    self.listWidgetLinks.addItem(item)
     
     def closeEvent(self, event):
         """Перехватываем закрытие крестиком — ведём как Отмена"""
         self.on_cancel_clicked_with_confirm()
         event.ignore()  # Не даём закрыться сразу — ждём решения пользователя
+    
+    def on_link_double_clicked(self, item):
+        """Двойной клик по элементу списка связанных экспериментов — открывает выбранный эксперимент"""
+        if not self._parent:
+            return
+        linked_id = int(item.data(Qt.UserRole))  # type: ignore[attr-defined]
+        if linked_id:
+            # Открываем как при редактировании (можно сделать "view" если хочешь только просмотр)
+            self._parent.edit_test_by_id(linked_id)  # Нужно добавить этот метод в MainWindow
 
 if __name__ == "__main__":
     from PySide6.QtWidgets import QApplication

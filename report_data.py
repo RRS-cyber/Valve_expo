@@ -1,3 +1,5 @@
+# Данный файл собирает все данные из окна DetailWindow и возвращает объект с ними для генерации PDF-отчёта (используется в generate_pdf).
+
 import json
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTableWidgetItem
@@ -9,17 +11,19 @@ class DataCollector:
         basic_params = {
             "dn": window.lineEditDN.text() if window.lineEditDN else "",
             "pn": window.lineEditPN.text() if window.lineEditPN else "",
-            "method": window.comboBoxMethod.currentText() if window.comboBoxMethod else "",
-            "resource": window.comboBoxResource.currentText() if window.comboBoxResource else "",
+            "test_type": window.comboBoxTestType.currentText() if hasattr(window, 'comboBoxTestType') else "",
+            "resource": "Да" if window.checkBoxResource.isChecked() else "Нет",
+            "cycles": window.lineEditResource.text() if window.lineEditResource else "—",
             "heat": "Да" if window.checkBoxHeat.isChecked() else "Нет",
-            "temp": str(window.spinBoxTemp.value()) if window.checkBoxHeat.isChecked() else "",
+            "temp": str(window.spinBoxTemp.value()) + " °C" if window.checkBoxHeat.isChecked() else "—",
             "test_name": window.lineEditTestName.text() if window.lineEditTestName else "",
             "date_start": window.dateEditStart.date().toString("yyyy-MM-dd") if window.dateEditStart else "",
             "date_end": window.dateEditEnd.date().toString("yyyy-MM-dd") if window.dateEditEnd else "",
-            "num": getattr(window, 'formatted_num', '')  # Для номера протокола
+            "num": window.label_num_exp.text().replace("Испытание № ", "") if hasattr(window, 'label_num_exp') else getattr(window, 'formatted_num', ''),  # Для номера протокола
+            "status": window.comboBoxStatus.currentText() if hasattr(window, 'comboBoxStatus') else "",
         }
         tech_task = {
-            "goal": window.textEdit_3.toPlainText() if window.textEdit_3 else "",
+            "goal": window.textEditGoal.toPlainText() if window.textEditGoal else "",
             "object_items": [
                 [
                     (window.tableWidgetSpec.item(r, c) or QTableWidgetItem("")).text()
@@ -27,12 +31,12 @@ class DataCollector:
                 ]
                 for r in range(window.tableWidgetSpec.rowCount())
             ] if window.tableWidgetSpec else [],
-            "construction_text": window.textEdit_2.toPlainText() if window.textEdit_2 else "",
+            "construction_text": window.textEditConstruction.toPlainText() if window.textEditConstruction else "",
             "construction_photos": [
                 window.listWidgetPhotos.item(i).data(Qt.ItemDataRole.UserRole)
                 for i in range(window.listWidgetPhotos.count())
             ] if window.listWidgetPhotos else [],
-            "tasks": window.textEdit.toPlainText() if window.textEdit else ""
+            "tasks": window.textEditTasks.toPlainText() if window.textEditTasks else ""
         }
         control_data = {
             "input_control": [
@@ -64,13 +68,13 @@ class DataCollector:
             "right_with_body": (window.tableWidget_4.item(1, 3) or QTableWidgetItem("")).text() if window.tableWidget_4 else "0"
         } if window.tableWidget_4 else {}
         analysis_data = {
-            "analysis_text": window.textEdit_5.toPlainText() if window.textEdit_5 else "",
+            "analysis_text": window.textEditAnalysis.toPlainText() if window.textEditAnalysis else "",
             "analysis_photos": [
                 window.listWidgetPhotos_2.item(i).data(Qt.ItemDataRole.UserRole)
                 for i in range(window.listWidgetPhotos_2.count())
             ] if window.listWidgetPhotos_2 else []
         }
-        conclusion = window.textEdit_6.toPlainText() if window.textEdit_6 else ""
+        conclusion = window.textEditConclusion.toPlainText() if window.textEditConclusion else ""
         result = ""  # comboBoxResult удалён
 
         report_data_class = type('ReportData', (), {

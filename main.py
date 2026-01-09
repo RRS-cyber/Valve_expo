@@ -704,7 +704,11 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         dialog.show()
         self.detail_windows.append(dialog)
-        dialog.finished.connect(lambda: self.detail_windows.remove(dialog))
+        dialog.finished.connect(lambda result: self.safe_remove_dialog(dialog))
+    
+    def safe_remove_dialog(self, dialog):
+        if dialog in self.detail_windows:
+            self.detail_windows.remove(dialog)
     
     def update_page_info(self): # Обновление информации о страницах
         total = self.get_total_count()
@@ -756,6 +760,19 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.raise_()
             self.activateWindow()
         return super().eventFilter(obj, event)
+
+    def edit_test_by_id(self, test_id: int):
+        """Открывает тест по ID (используется из вкладки Связь)"""
+        dialog = DetailWindow(self, mode="edit")
+        dialog.test_id = test_id
+        self.load_data_to_dialog(test_id, dialog)
+
+        # Подключаем сигналы
+        dialog.data_saved.connect(lambda: self.save_dialog_data(dialog))
+        dialog.finished.connect(lambda result: self.on_detail_finished(dialog, result))
+
+        dialog.show()
+        self.detail_windows.append(dialog)
 
 if __name__ == "__main__":
     import sys

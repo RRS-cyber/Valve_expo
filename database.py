@@ -162,12 +162,11 @@ class Database:
         query.bindValue(2, test_id2)
         query.bindValue(3, test_id1)
         query.exec()
-
-    def get_links(self, test_id: int) -> List[Tuple[int, str, str, str]]:
-        """Возвращает связанные тесты: (id, test_number, test_name, date_start)"""
+  
+    def get_links(self, test_id: int) -> List[Tuple]:  #Возвращает связанные тесты: (id, test_number, test_name, date_start)
         query = QSqlQuery(self.db)
         query.prepare("""
-            SELECT t.id, t.test_number, t.test_name, t.date_start
+            SELECT t.id, t.test_number, t.test_name, t.date_start, t.dn, t.pn, t.date_end, t.status
             FROM test_links l
             JOIN tests t ON (l.test_id1 = t.id OR l.test_id2 = t.id)
             WHERE (l.test_id1 = ? OR l.test_id2 = ?) AND t.id != ?
@@ -180,7 +179,17 @@ class Database:
         
         links = []
         while query.next():
-            links.append((query.value(0), query.value(1), query.value(2), query.value(3)))
+            links.append((                
+                query.value(0),  # id
+                query.value(1),  # test_number
+                query.value(2),  # test_name
+                query.value(3),  # date_start (не используется)
+                query.value(4),  # dn
+                query.value(5),  # pn
+                query.value(6),   # date_end
+                query.value(7)   # status
+            ))
+
         return links
 
     def __del__(self):
