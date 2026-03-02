@@ -17,8 +17,8 @@ class DataCollector:
             "heat": "Да" if window.checkBoxHeat.isChecked() else "Нет",
             "temp": str(window.spinBoxTemp.value()) + " °C" if window.checkBoxHeat.isChecked() else "—",
             "test_name": window.lineEditTestName.text() if window.lineEditTestName else "",
-            "date_start": window.dateEditStart.date().toString("yyyy-MM-dd") if window.dateEditStart else "",
-            "date_end": window.dateEditEnd.date().toString("yyyy-MM-dd") if window.dateEditEnd else "",
+            "date_start": window.dateEditStart.date().toString("dd-MM-yyyy") if window.dateEditStart else "",
+            "date_end": window.dateEditEnd.date().toString("dd-MM-yyyy") if window.dateEditEnd else "",
             "num": window.label_num_exp.text().replace("Испытание № ", "") if hasattr(window, 'label_num_exp') else getattr(window, 'formatted_num', ''),  # Для номера протокола
             "status": window.comboBoxStatus.currentText() if hasattr(window, 'comboBoxStatus') else "",
         }
@@ -39,21 +39,21 @@ class DataCollector:
             "tasks": window.textEditTasks.toPlainText() if window.textEditTasks else ""
         }
         control_data = {
-            "input_control": [
+            "Входной контроль": [
                 [
                     (window.tableWidget.item(r, c) or QTableWidgetItem("")).text()
                     for c in range(window.tableWidget.columnCount())
                 ]
                 for r in range(window.tableWidget.rowCount())
             ] if window.tableWidget else [],
-            "intermediate_control": [
+            "Промежуточный контроль": [
                 [
                     (window.tableWidget_2.item(r, c) or QTableWidgetItem("")).text()
                     for c in range(window.tableWidget_2.columnCount())
                 ]
                 for r in range(window.tableWidget_2.rowCount())
             ] if window.tableWidget_2 else [],
-            "output_control": [
+            "Выходной контроль": [
                 [
                     (window.tableWidget_3.item(r, c) or QTableWidgetItem("")).text()
                     for c in range(window.tableWidget_3.columnCount())

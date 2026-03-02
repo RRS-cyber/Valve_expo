@@ -386,7 +386,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         print("СИГНАЛ ПОЛУЧЕН! Начинаем сохранение...")
         
         data = self.collect_all_data_from_dialog(dialog)
-        if not data or len(data) != 26:
+        if not data or len(data) != 29:
             print(f"ОШИБКА: неверное количество полей: {len(data) if data else 'None'}")
             return
 
@@ -456,6 +456,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             test_name = dialog.lineEditTestName.text() if dialog.lineEditTestName else ""
             date_start = dialog.dateEditStart.date().toString("yyyy-MM-dd") if dialog.dateEditStart else ""
             date_end = dialog.dateEditEnd.date().toString("yyyy-MM-dd") if dialog.dateEditEnd else ""
+            load_method = dialog.comboBoxLoadMethod.currentText() if hasattr(dialog, 'comboBoxLoadMethod') else ""
+            medium = dialog.lineEditMedium.text() if hasattr(dialog, 'lineEditMedium') else ""
+            methodology = dialog.comboBoxTestMethodology.currentText() if hasattr(dialog, 'comboBoxTestMethodology') else ""
 
             # === ЦЕЛЬ И ОБЪЕКТЫ ===
             goal = dialog.textEditGoal.toPlainText() if dialog.textEditGoal else ""
@@ -519,6 +522,61 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             last_modified = dialog.dateEditLastModified.dateTime().toString("yyyy-MM-dd hh:mm:ss") if hasattr(dialog, 'dateEditLastModified') else ""
             modified_by = dialog.lineEditModifiedBy.text() if dialog.lineEditModifiedBy else ""
 
+            # === ОСНАСТКА ===
+            if hasattr(dialog, 'tableWidgetEquipment'):
+                equipment_rows = []                                         # Список всех строк таблицы
+                row_count = dialog.tableWidgetEquipment.rowCount()
+                col_count = dialog.tableWidgetEquipment.columnCount()
+
+                for r in range(row_count):
+                    row_data = []                                           # Данные одной строки
+                    for c in range(col_count):
+                        item = dialog.tableWidgetEquipment.item(r, c)
+                        cell_text = item.text() if item is not None else ""
+                        row_data.append(cell_text)
+                    equipment_rows.append(row_data)
+
+                equipment_json = json.dumps(equipment_rows)
+            else:
+                equipment_json = "[]"
+
+            # === ЗАМЕР МОМЕНТА КРУЧЕНИЯ — чекбокс + таблицы ===
+            torque_test_enabled = "Да" if dialog.checkBoxTorqueTest.isChecked() else "Нет"
+
+            # === ВХОДНОЙ КОНТРОЛЬ (таблица замера момента) ===
+            torque_input_json = "[]"
+            if torque_test_enabled == "Да" and hasattr(dialog, 'tableWidgetTorqueInput'):
+                input_rows = []  
+                row_count = dialog.tableWidgetTorqueInput.rowCount()
+                col_count = dialog.tableWidgetTorqueInput.columnCount()
+                
+                for r in range(row_count):
+                    row_data = []  
+                    for c in range(col_count):
+                        item = dialog.tableWidgetTorqueInput.item(r, c)
+                        cell_text = item.text() if item is not None else ""
+                        row_data.append(cell_text)
+                    input_rows.append(row_data)
+                
+                torque_input_json = json.dumps(input_rows)
+
+            # === ВЫХОДНОЙ КОНТРОЛЬ (таблица замера момента) ===
+            torque_output_json = "[]"
+            if torque_test_enabled == "Да" and hasattr(dialog, 'tableWidgetTorqueOutput'):
+                output_rows = []  
+                row_count = dialog.tableWidgetTorqueOutput.rowCount()
+                col_count = dialog.tableWidgetTorqueOutput.columnCount()
+                
+                for r in range(row_count):
+                    row_data = []  
+                    for c in range(col_count):
+                        item = dialog.tableWidgetTorqueOutput.item(r, c)
+                        cell_text = item.text() if item is not None else ""
+                        row_data.append(cell_text)
+                    output_rows.append(row_data)
+                
+                torque_output_json = json.dumps(output_rows)
+
             # === ВОЗВРАЩАЕМ КОРТЕЖ ===
             return (
                 dn,                    # 0
@@ -536,7 +594,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 construction_photos,   # 12
                 tasks,                 # 13
                 input_control,         # 14
-                intermediate_control, # 15
+                intermediate_control,  # 15
                 output_control,        # 16
                 cycles_json,           # 17
                 analysis_text,         # 18
@@ -546,7 +604,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 last_modified,         # 22  ← из dateEditLastModified
                 modified_by,           # 23  ← из lineEditModifiedBy
                 issued_by,             # 24  ← из comboBoxIssuedBy
-                conducted_by           # 25  ← из comboBoxConductedBy
+                conducted_by,          # 25  ← из comboBoxConductedBy
+                load_method,           # 26
+                medium,                # 27
+                methodology,           # 28
+                equipment_json,        # 29
+                torque_test_enabled,   # 30
+                torque_input_json,     # 31
+                torque_output_json     # 32
             )
 
         except Exception as e:
@@ -669,6 +734,46 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 dialog.comboBoxConductedBy.setCurrentText(row[26] or "")
             if hasattr(dialog, 'comboBoxStatus'):
                 dialog.comboBoxStatus.setCurrentText(row[27] or "Запланировано")
+            if hasattr(dialog, 'comboBoxLoadMethod') and row[28]:
+                dialog.comboBoxLoadMethod.setCurrentText(row[28])
+            if hasattr(dialog, 'lineEditMedium') and row[29]:
+                dialog.lineEditMedium.setText(row[29])
+            if hasattr(dialog, 'comboBoxTestMethodology') and row[30]:
+                dialog.comboBoxTestMethodology.setCurrentText(row[30])
+            
+            # Загрузка оснастки
+            if hasattr(dialog, 'tableWidgetEquipment') and row[31]: 
+                equipment = json.loads(row[31])
+                dialog.tableWidgetEquipment.setRowCount(len(equipment))
+                for r, row_data in enumerate(equipment):
+                    for c, val in enumerate(row_data):
+                        item = QTableWidgetItem(val)
+                        dialog.tableWidgetEquipment.setItem(r, c, item)
+
+            # Загрузка замера момента
+            if hasattr(dialog, 'checkBoxTorqueTest') and len(row) > 32 and row[32]:
+                enabled = row[32] == "Да"
+                dialog.checkBoxTorqueTest.setChecked(enabled)
+                
+                # Вызываем обработчик с правильным состоянием
+                state = Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked
+                dialog.on_torque_test_changed(state)
+
+            if hasattr(dialog, 'tableWidgetTorqueInput') and row[33]:
+                input_data = json.loads(row[33])
+                dialog.tableWidgetTorqueInput.setRowCount(len(input_data))
+                for r, row_data in enumerate(input_data):
+                    for c, val in enumerate(row_data):
+                        item = QTableWidgetItem(val)
+                        dialog.tableWidgetTorqueInput.setItem(r, c, item)
+
+            if hasattr(dialog, 'tableWidgetTorqueOutput') and row[34]:
+                output_data = json.loads(row[34])
+                dialog.tableWidgetTorqueOutput.setRowCount(len(output_data))
+                for r, row_data in enumerate(output_data):
+                    for c, val in enumerate(row_data):
+                        item = QTableWidgetItem(val)
+                        dialog.tableWidgetTorqueOutput.setItem(r, c, item)
 
         dialog.test_id = test_id
    

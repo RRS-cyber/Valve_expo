@@ -3,7 +3,8 @@ from typing import Optional
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QTableWidgetItem, QListWidgetItem,
     QAbstractItemView, QPushButton, QLabel, QListWidget, QTableView, QVBoxLayout,
-    QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass
+    QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass,
+    QInputDialog 
 )
 from PySide6.QtGui import QPixmap, QIcon
 from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent
@@ -75,6 +76,51 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self._thread = None
         self._worker = None
 
+        # Заполняем ComboBox имеющимися методиками из БД
+        if hasattr(self, 'comboBoxTestMethodology'):
+            methodologies = self._parent.db.get_all_methodologies() if self._parent else []
+            self.comboBoxTestMethodology.addItems(methodologies)
+        
+        # Кнопка добавления методики
+        if hasattr(self, 'btnAddMethodology'):
+            self.btnAddMethodology.clicked.connect(self.on_add_methodology)
+        
+        # ────────────────────────────────────────────────
+        # Подключение кнопок и чекбокса на вкладке "Оснастка и др."
+        # ────────────────────────────────────────────────
+        
+        # Раздел 1: Подключаем кнопки "Добавить" и "Удалить" на вкладке "Связь"
+        if hasattr(self, 'btnAddLink'):
+            self.btnAddLink.clicked.connect(self.on_add_link_clicked)
+        if hasattr(self, 'btnRemoveLink'):
+            self.btnRemoveLink.clicked.connect(self.on_remove_link_clicked)
+        
+        # Подключаем двойной клик по связи в окне связанных экспериментов — открывает выбранный эксперимент
+        if hasattr(self, 'listWidgetLinks'):
+            self.listWidgetLinks.itemDoubleClicked.connect(self.on_link_double_clicked)
+        
+        # Раздел 2: Оснастка
+        if hasattr(self, 'btnAddEquipment'):
+            self.btnAddEquipment.clicked.connect(self.on_add_equipment_clicked)
+        if hasattr(self, 'btnRemoveEquipment'):
+            self.btnRemoveEquipment.clicked.connect(self.on_remove_equipment_clicked)
+
+        # Раздел 3: Замер момента кручения
+        if hasattr(self, 'checkBoxTorqueTest'):
+            self.checkBoxTorqueTest.stateChanged.connect(self.on_torque_test_changed)
+            # Изначально отключаем таблицы, если чекбокс выключен
+            self.on_torque_test_changed(self.checkBoxTorqueTest.checkState())
+
+        if hasattr(self, 'btnAddRowInput'):
+            self.btnAddRowInput.clicked.connect(lambda: self.add_table_row(self.tableWidgetTorqueInput))
+        if hasattr(self, 'btnRemoveRowInput'):
+            self.btnRemoveRowInput.clicked.connect(lambda: self.remove_table_row(self.tableWidgetTorqueInput))
+
+        if hasattr(self, 'btnAddRowOutput'):
+            self.btnAddRowOutput.clicked.connect(lambda: self.add_table_row(self.tableWidgetTorqueOutput))
+        if hasattr(self, 'btnRemoveRowOutput'):
+            self.btnRemoveRowOutput.clicked.connect(lambda: self.remove_table_row(self.tableWidgetTorqueOutput))        
+
         # Инициализация таблиц с реальными размерами
         if hasattr(self, 'tableWidgetSpec'): # Таблица в табе "Основное" - "Объекты испытания"
             self.tableWidgetSpec.setRowCount(0)
@@ -125,6 +171,46 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                         item = QTableWidgetItem("")  # Создание пустого
                         self.tableWidget_4.setItem(r, c, item)  # Добавление
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)  # Выравнивание по центру
+        
+        if hasattr(self, 'tableWidgetEquipment'):  # Таблица в табе "Оснастка и др" - "Оснастка"
+            header = self.tableWidgetEquipment.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)     # Обозначение
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)   # Наименование — растягивается
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)     # Код 1С
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)     # Местоположение
+            header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)     # Количество
+            
+            header.resizeSection(0, 140)   # Обозначение
+            header.resizeSection(2, 120)   # Код 1С
+            header.resizeSection(3, 150)   # Местоположение
+            header.resizeSection(4, 90)    # Количество
+            
+            # Центрируем все столбцы, кроме "Наименование"
+            self.align_table_cells_center(self.tableWidgetEquipment)
+            # Наименование — по левому краю
+            for r in range(self.tableWidgetEquipment.rowCount()):
+                item = self.tableWidgetEquipment.item(r, 1)
+                if item:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        
+        for table in [self.tableWidgetTorqueInput, self.tableWidgetTorqueOutput]:  # Таблицы в табе "Оснастка и др" - "Замер моменты кручения входной / выходной контроли"
+            if hasattr(self, table.objectName()):
+                header = table.horizontalHeader()
+                header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+                header.resizeSection(0, 140)  # Подача
+                header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+                header.resizeSection(1, 140)  # Перепад давления
+                header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+                header.resizeSection(2, 160)  # Расчётный момент
+                header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+                header.resizeSection(3, 160)  # Фактический момент
+                
+                # Центрируем текст во всех ячейках
+                for r in range(table.rowCount()):
+                    for c in range(table.columnCount()):
+                        item = table.item(r, c)
+                        if item:
+                            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
         # Настройка в зависимости от режима
         if mode == "view":
@@ -176,22 +262,12 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         # Отмена - если нажать на ESC
         if hasattr(self, 'btnCancel'):
             self.btnCancel.clicked.connect(self.on_cancel_clicked_with_confirm)
-
-        # Подключаем кнопки "Добавить" и "Удвлить" на вкладке "Связь"
-        if hasattr(self, 'btnAddLink'):
-            self.btnAddLink.clicked.connect(self.on_add_link_clicked)
-        if hasattr(self, 'btnRemoveLink'):
-            self.btnRemoveLink.clicked.connect(self.on_remove_link_clicked)
-        
-        #Подключаем двойной клик по связи в окне связанных экспериментов — открывает выбранный эксперимент
-        if hasattr(self, 'listWidgetLinks'):
-            self.listWidgetLinks.itemDoubleClicked.connect(self.on_link_double_clicked)
-        
+    
         # Заполнение списков пользователями
         self._load_users_to_combobox(self.comboBoxIssuedBy)
         self._load_users_to_combobox(self.comboBoxConductedBy)
 
-        # Jкно всегда поднимается впереди остальных при клике на него мышкой
+        # Окно всегда поднимается впереди остальных при клике на него мышкой
         self.setWindowFlags(Qt.WindowType.Dialog)
         self.installEventFilter(self)
 
@@ -214,6 +290,13 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self._thread.finished.connect(lambda: button.setEnabled(True))  # Включаем кнопку после завершения
         self._thread.start()
 
+    def on_add_methodology(self): # Добавляет методику
+        name, ok = QInputDialog.getText(self, "Новая методика", "Введите название методики:")
+        if ok and name.strip():
+            self._parent.db.add_methodology(name.strip())  # type: ignore[attr-defined]
+            self.comboBoxTestMethodology.addItem(name.strip())
+            self.comboBoxTestMethodology.setCurrentText(name.strip())
+    
     def add_thumbnail_item(self, icon: QIcon, filename: str, path: str, list_widget: QListWidget):
         """Добавляет миниатюру в QListWidget."""
         item = QListWidgetItem(icon, filename)
@@ -604,6 +687,91 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         if linked_id:
             # Открываем как при редактировании (можно сделать "view" если хочешь только просмотр)
             self._parent.edit_test_by_id(linked_id)  # Нужно добавить этот метод в MainWindow
+    
+    def on_add_equipment_clicked(self):
+        """Открывает диалог выбора оснастки с множественным выбором"""
+        if not self._parent or not hasattr(self._parent, 'db'):
+            return
+
+        select_dialog = QDialog(self)
+        select_dialog.setWindowTitle("Выберите оснастку (можно несколько)")
+        select_dialog.resize(900, 600)
+
+        table = QTableView(select_dialog)
+        model = QSqlQueryModel(select_dialog)
+
+        query = QSqlQuery(self._parent.db.db)
+        query.exec("SELECT designation, name, code_1c, location, quantity FROM equipment ORDER BY name")
+        model.setQuery(query)
+
+        table.setModel(model)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # ← Множественный выбор!
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+
+        layout = QVBoxLayout(select_dialog)
+        layout.addWidget(table)
+
+        btn_select = QPushButton("Добавить выбранное")
+        btn_select.clicked.connect(lambda: self.add_selected_equipment(select_dialog, table))
+        layout.addWidget(btn_select)
+
+        select_dialog.exec()
+
+    def add_selected_equipment(self, select_dialog, table):
+        """Добавляет все выбранные строки оснастки в таблицу"""
+        selected_rows = table.selectionModel().selectedRows()
+        if not selected_rows:
+            return
+
+        current_row = self.tableWidgetEquipment.rowCount()
+
+        for model_index in selected_rows:
+            row = model_index.row()
+            designation = table.model().index(row, 0).data() or ""
+            name        = table.model().index(row, 1).data() or ""
+            code_1c     = table.model().index(row, 2).data() or ""
+            location    = table.model().index(row, 3).data() or ""
+            quantity    = table.model().index(row, 4).data() or "1"  # по умолчанию 1
+
+            self.tableWidgetEquipment.insertRow(current_row)
+            self.tableWidgetEquipment.setItem(current_row, 0, QTableWidgetItem(designation))
+            self.tableWidgetEquipment.setItem(current_row, 1, QTableWidgetItem(name))
+            self.tableWidgetEquipment.setItem(current_row, 2, QTableWidgetItem(code_1c))
+            self.tableWidgetEquipment.setItem(current_row, 3, QTableWidgetItem(location))
+            self.tableWidgetEquipment.setItem(current_row, 4, QTableWidgetItem(quantity))
+            current_row += 1
+
+        select_dialog.accept()
+
+    def on_remove_equipment_clicked(self):
+        """Удаляет выбранную строку из таблицы оснастки"""
+        current_row = self.tableWidgetEquipment.currentRow()
+        if current_row >= 0:
+            self.tableWidgetEquipment.removeRow(current_row)
+
+    def on_torque_test_changed(self, state):
+        """Активация/деактивация таблиц замера момента кручения"""
+        enabled = state == Qt.CheckState.Checked
+        for widget in [self.tableWidgetTorqueInput, self.tableWidgetTorqueOutput,
+                       self.btnAddRowInput, self.btnRemoveRowInput,
+                       self.btnAddRowOutput, self.btnRemoveRowOutput]:
+            if hasattr(self, widget.objectName()):
+                getattr(self, widget.objectName()).setEnabled(enabled)
+
+    def add_table_row(self, table):
+        """Добавляет новую пустую строку в указанную таблицу"""
+        row = table.rowCount()
+        table.insertRow(row)
+        # Можно задать значения по умолчанию, если нужно
+        for col in range(table.columnCount()):
+            table.setItem(row, col, QTableWidgetItem(""))
+
+    def remove_table_row(self, table):
+        """Удаляет выбранную строку из таблицы"""
+        row = table.currentRow()
+        if row >= 0:
+            table.removeRow(row)
 
 if __name__ == "__main__":
     from PySide6.QtWidgets import QApplication

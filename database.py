@@ -23,6 +23,14 @@ class Database:
             )
         ''')
         query.exec('''
+            CREATE TABLE IF NOT EXISTS test_methodologies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                description TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        query.exec('''
             CREATE TABLE IF NOT EXISTS tests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 test_number TEXT,
@@ -66,6 +74,18 @@ class Database:
         query.exec('CREATE INDEX IF NOT EXISTS idx_date_start ON tests(date_start)')
         query.exec('CREATE INDEX IF NOT EXISTS idx_id ON tests(id)')
 
+        # Таблица для справочника оснастки предприятия
+        query.exec('''
+            CREATE TABLE IF NOT EXISTS equipment (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                designation TEXT NOT NULL,      -- Обозначение
+                name TEXT NOT NULL,             -- Наименование
+                code_1c TEXT,                   -- Код 1С
+                location TEXT,                  -- Местоположение
+                quantity INTEGER DEFAULT 0      -- Количество по умолчанию
+            )
+        ''')
+
 
     def add_user(self, fio, password, role='admin'):
         hashed = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
@@ -78,10 +98,44 @@ class Database:
    
     def _migrate_columns(self):
         query = QSqlQuery(self.db)
-        query.exec("SELECT name FROM pragma_table_info('tests') WHERE name = 'method'")
-        if query.next():
+        query.exec("PRAGMA table_info(tests)")              # получает все колонки таблицы (имена в value(1))
+        existing_cols = set()
+        while query.next():
+            existing_cols.add(query.value(1))               # собирает имена в set (value(1) = имя колонки)
+
+        # Переименования
+        if 'method' in existing_cols:
             if not query.exec("ALTER TABLE tests RENAME COLUMN method TO test_type"):
-                raise Exception(f"Migration error: {query.lastError().text()}")
+                print(f"Migration error: {query.lastError().text()}")  # Не raise, чтобы не ломать запуск
+
+        # Новые колонки
+        new_cols = [
+            ("load_method", "TEXT DEFAULT ''"),
+            ("medium", "TEXT DEFAULT ''"),
+            ("test_methodology", "TEXT DEFAULT ''")
+        ]
+        
+        for col_name, col_def in new_cols:
+            if col_name not in existing_cols:
+                if not query.exec(f"ALTER TABLE tests ADD COLUMN {col_name} {col_def}"):
+                    print(f"Migration error for {col_name}: {query.lastError().text()}")
+        
+        # Переименования (если есть старые)
+        if 'method' in existing_cols:
+            query.exec("ALTER TABLE tests RENAME COLUMN method TO test_type")
+
+        # Новые колонки для оснастки и замера момента
+        new_cols = [
+            ("equipment_json", "TEXT DEFAULT '[]'"),           # JSON со списком оснастки
+            ("torque_test_enabled", "TEXT DEFAULT 'Нет'"),     # "Да"/"Нет" — чекбокс
+            ("torque_input_json", "TEXT DEFAULT '[]'"),        # JSON таблицы входного контроля
+            ("torque_output_json", "TEXT DEFAULT '[]'")        # JSON таблицы выходного контроля
+        ]
+
+        for col_name, col_def in new_cols:
+            if col_name not in existing_cols:
+                query.exec(f"ALTER TABLE tests ADD COLUMN {col_name} {col_def}")
+                print(f"Добавлена колонка: {col_name}")
 
     def insert_test(self, data: Tuple) -> Tuple[Optional[int], str]:
         query = QSqlQuery(self.db)
@@ -90,8 +144,9 @@ class Database:
                 test_number, dn, pn, test_type, resource, heat, temp, test_name, date_start, date_end,
                 goal, object_items, construction_text, construction_photos, tasks,
                 input_control, intermediate_control, output_control, cycles,
-                analysis_text, analysis_photos, conclusion, status, last_modified, modified_by, issued_by, conducted_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                analysis_text, analysis_photos, conclusion, status, last_modified, modified_by, issued_by, conducted_by,
+                load_method, medium, test_methodology
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''')
         for i, value in enumerate(data):
             query.bindValue(i, value)
@@ -126,7 +181,8 @@ class Database:
                 construction_text = ?, construction_photos = ?, tasks = ?,
                 input_control = ?, intermediate_control = ?, output_control = ?, cycles = ?,
                 analysis_text = ?, analysis_photos = ?, conclusion = ?, status = ?,
-                last_modified = ?, modified_by = ?, issued_by = ?, conducted_by = ?
+                last_modified = ?, modified_by = ?, issued_by = ?, conducted_by = ?,
+                load_method = ?, medium = ?, test_methodology = ?
             WHERE id = ?
         ''')
         for i, value in enumerate(data):
@@ -191,6 +247,46 @@ class Database:
             ))
 
         return links
+
+    def add_methodology(self, name: str, description: str = ""):
+        query = QSqlQuery(self.db)
+        query.prepare("INSERT OR IGNORE INTO test_methodologies (name, description) VALUES (?, ?)")
+        query.bindValue(0, name.strip())
+        query.bindValue(1, description.strip())
+        query.exec()
+
+    def get_all_methodologies(self) -> List[str]:
+        query = QSqlQuery(self.db)
+        query.exec("SELECT name FROM test_methodologies ORDER BY name")
+        return [query.value(0) for _ in iter(query.next, False)]
+
+    def remove_methodology(self, name: str):
+        query = QSqlQuery(self.db)
+        query.prepare("DELETE FROM test_methodologies WHERE name = ?")
+        query.bindValue(0, name)
+        query.exec()
+    
+    def add_equipment(self, designation: str, name: str, code_1c: str = "", location: str = "", quantity: int = 0):
+        """Добавляет новую оснастку в справочник"""
+        query = QSqlQuery(self.db)
+        query.prepare("INSERT INTO equipment (designation, name, code_1c, location, quantity) VALUES (?, ?, ?, ?, ?)")
+        query.bindValue(0, designation.strip())
+        query.bindValue(1, name.strip())
+        query.bindValue(2, code_1c.strip())
+        query.bindValue(3, location.strip())
+        query.bindValue(4, quantity)
+        query.exec()
+
+    def get_all_equipment(self) -> List[Tuple]:
+        """Возвращает весь справочник оснастки"""
+        query = QSqlQuery(self.db)
+        query.exec("SELECT designation, name, code_1c, location, quantity FROM equipment ORDER BY name")
+        result = []
+        while query.next():
+            result.append((
+                query.value(0), query.value(1), query.value(2), query.value(3), query.value(4)
+            ))
+        return result
 
     def __del__(self):
         self.db.close()
