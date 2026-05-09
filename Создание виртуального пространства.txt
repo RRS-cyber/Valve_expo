@@ -1,0 +1,21 @@
+1. Сохрани текущие пакеты (важно!)
+    Убедись, что .venv активировано (в начале строки должно быть (.venv)):
+    PowerShell pip freeze > requirements.txt
+
+2. Удали старое окружение
+    PowerShell deactivate
+    rm -rf .venv  или Remove-Item -Recurse -Force .venv
+
+3. Создай новое виртуальное окружение
+    PowerShell python -m venv .venv
+
+4. Активируй новое окружение
+    PowerShell .venv\Scripts\activate
+
+5. Обнови pip и установи пакеты
+    PowerShell python -m pip install --upgrade pip
+    python -m pip install -r requirements.txt
+
+6. Проверь установку PySide6
+    PowerShell python -m pip install PySide6
+    python -m PySide6.uic --version

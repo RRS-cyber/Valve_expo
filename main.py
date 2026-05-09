@@ -11,6 +11,7 @@ from typing import Optional
 from Styles import AppStyle # Подключение файла со стилем программы
 from login_window import LoginWindow
 from users_window import UsersWindow
+from equipment_catalog_dialog import EquipmentCatalogDialog
 import bcrypt  # Для хэшей
 
 class CenterDelegate(QStyledItemDelegate):  # Делегат для центрирования текста в ячейках таблицы
@@ -146,6 +147,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.btnAdd.clicked.connect(self.add_test)  # Кнопка добавления
         self.btnEdit.clicked.connect(self.edit_test)  # Кнопка редактирования
         self.btnDelete.clicked.connect(self.delete_test)  # Кнопка удаления
+
+        self.btnEquipmentCatalog.clicked.connect(self.open_equipment_catalog) # Оснастка
 
         # Таблица
         self.tableView.doubleClicked.connect(self.open_detail_window)  # Двойной клик для просмотра
@@ -842,6 +845,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.current_page += 1
             self.load_page()
             self.update_page_info()
+    
+    def open_equipment_catalog(self): # Открывает окно справочника оснастки
+        dialog = EquipmentCatalogDialog(self) # ← передаём self (MainWindow)
+        dialog.exec()
           
     def on_header_clicked(self, logical_index): # Обработчик клика по заголовку (с поддержкой Ctrl)
         modifiers = QApplication.keyboardModifiers()

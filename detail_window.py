@@ -694,7 +694,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             return
 
         select_dialog = QDialog(self)
-        select_dialog.setWindowTitle("Выберите оснастку (можно несколько)")
+        select_dialog.setWindowTitle("Справочник оснастки")
         select_dialog.resize(900, 600)
 
         table = QTableView(select_dialog)
@@ -703,6 +703,12 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         query = QSqlQuery(self._parent.db.db)
         query.exec("SELECT designation, name, code_1c, location, quantity FROM equipment ORDER BY name")
         model.setQuery(query)
+
+        model.setHeaderData(0, Qt.Orientation.Horizontal, "Обозначение")
+        model.setHeaderData(1, Qt.Orientation.Horizontal, "Наименование")
+        model.setHeaderData(2, Qt.Orientation.Horizontal, "Код 1С")
+        model.setHeaderData(3, Qt.Orientation.Horizontal, "Местоположение")
+        model.setHeaderData(4, Qt.Orientation.Horizontal, "Количество")
 
         table.setModel(model)
         table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # ← Множественный выбор!
