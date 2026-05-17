@@ -1,6 +1,9 @@
-from PySide6.QtWidgets import QApplication, QMainWindow, QHeaderView, QTableView, QTableWidgetItem, QLabel, QStyledItemDelegate, QMenu, QMessageBox, QAbstractItemView, QDialog
-from PySide6.QtCore import QDate, QDateTime, Qt, QModelIndex, QEvent
-from PySide6.QtGui import QPixmap, QIcon, QAction, QColor
+from PySide6.QtWidgets import (QApplication, QMainWindow, QHeaderView, QTableView, QTableWidgetItem,
+                                QLabel, QStyledItemDelegate, QMenu, QMessageBox, QAbstractItemView,
+                                QDialog, QFileDialog, QHBoxLayout, QWidget, QPushButton, QSizePolicy,
+                                QScrollArea, QFrame)
+from PySide6.QtCore import QDate, QDateTime, Qt, QModelIndex, QEvent, QRect
+from PySide6.QtGui import QPixmap, QIcon, QAction, QColor, QPen
 from PySide6.QtSql import QSqlQueryModel, QSqlQuery
 import os
 import json
@@ -13,6 +16,8 @@ from login_window import LoginWindow
 from users_window import UsersWindow
 from equipment_catalog_dialog import EquipmentCatalogDialog
 import bcrypt  # Для хэшей
+import pandas as pd
+from datetime import datetime
 
 class CenterDelegate(QStyledItemDelegate):  # Делегат для центрирования текста в ячейках таблицы
     def initStyleOption(self, option, index):
@@ -20,22 +25,48 @@ class CenterDelegate(QStyledItemDelegate):  # Делегат для центри
         option.displayAlignment = Qt.AlignmentFlag.AlignCenter
 
 class StatusDelegate(QStyledItemDelegate):
+    """Ячейка статуса: заливка всей ячейки цветом, текст по центру"""
+    STATUS_COLORS = {
+        "Запланировано": QColor(59,  130, 246),   # синий
+        "В работе":      QColor(245, 158,  11),   # янтарный
+        "Пройдено":      QColor(34,  197,  94),   # зелёный
+        "Не пройдено":   QColor(239,  68,  68),   # красный
+    }
+
     def paint(self, painter, option, index):
-        status = index.data()
-        color = {
-            "Запланировано": QColor(100, 180, 255),
-            "В работе": QColor(255, 200, 100),
-            "Пройдено": QColor(100, 200, 100),
-            "Не пройдено": QColor(220, 100, 100),
-        }.get(status, QColor(200, 200, 200))
+        status = index.data() or ""
+        color  = self.STATUS_COLORS.get(status, QColor(156, 163, 175))
 
         painter.save()
         painter.fillRect(option.rect, color)
-        # Используем QColor вместо Qt.white/black
-        text_color = QColor("white") if color.lightness() < 128 else QColor("black")
+        text_color = QColor("white") if color.lightness() < 160 else QColor(30, 30, 30)
         painter.setPen(text_color)
         painter.drawText(option.rect, Qt.AlignmentFlag.AlignCenter, status)
         painter.restore()
+
+
+class RowTintDelegate(QStyledItemDelegate):
+    """Для остальных колонок: лёгкий тинт (~12%) строки по статусу + выравнивание по центру"""
+    STATUS_COLORS = StatusDelegate.STATUS_COLORS
+
+    def paint(self, painter, option, index):
+        status_index = index.sibling(index.row(), 9)
+        status = status_index.data() or ""
+        color  = self.STATUS_COLORS.get(status, None)
+
+        painter.save()
+        if color:
+            tint = QColor(color)
+            tint.setAlpha(28)   # ~11% прозрачности — едва заметный оттенок
+            painter.fillRect(option.rect, tint)
+        painter.restore()
+
+        # Стандартная отрисовка с выравниванием по центру
+        option2 = option.__class__(option)
+        option2.displayAlignment = Qt.AlignmentFlag.AlignCenter
+        super().paint(painter, option2, index)
+
+
 
 class MainWindow(QMainWindow, Ui_MainWindow):
     def __init__(self):
@@ -67,6 +98,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         role = self.user['role'] # type: ignore
 
         self.setupUi(self)  # Настройка UI из Ui_MainWindow
+        self.apply_modern_style()
+        AppStyle.apply_to_widget(self) # Подключение единого стиля программы
 
         self.installEventFilter(self)  # ← Вот это главное!
 
@@ -92,8 +125,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.btnManageUsers.setVisible(True)
             self.btnManageUsers.clicked.connect(self.open_users_window)
 
-        AppStyle.apply_to_widget(self) # Подключение единого стиля программы
-
         # Пагинация
         self.page_size = 50  # Размер страницы для пагинации
         self.current_page = 0  # Текущая страница
@@ -115,40 +146,66 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         header.setSectionHidden(10, True)  # Скрытие колонки ID
 
         # Сортировка и фильтрация
-        self.tableView.setSortingEnabled(True)  # Включение сортировки
-        self.sort_columns = []  # Список колонок для сортировки
-        self.sort_order = Qt.SortOrder.DescendingOrder  # Порядок по умолчанию
-        header.sectionClicked.connect(self.sort_by_column)  # Обработчик клика по заголовку
-        header.sectionClicked.connect(self.on_header_clicked) # Множественная сортировка: Ctrl + клик
-        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)  # Включение контекстного меню (исправлено)
-        header.customContextMenuRequested.connect(self.show_filter_menu)  # Обработчик правого клика
+        # setSortingEnabled(True) вызывает внутреннюю Qt-сортировку которая конфликтует с нашей SQL-сортировкой — отключаем
+        self.tableView.setSortingEnabled(False)
+        self.sort_columns = []  # Список активных колонок сортировки
+        self.sort_order = Qt.SortOrder.DescendingOrder  # Текущий порядок
+        self._col_sort_orders = {}  # Запоминаем порядок отдельно для каждой колонки
+        header.sectionClicked.connect(self.sort_by_column)  # Единственный обработчик клика
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self.show_filter_menu)
 
         # Диалоговые окна
         self.detail_windows = []  # Список открытых диалоговых окон
 
         # Пагинация из UI
         self.btnPrevPage.clicked.connect(self.prev_page)  # Кнопка предыдущей страницы
+        self.btnPrevPage.setText("◀  Предыдущая") # Иконка
         self.btnNextPage.clicked.connect(self.next_page)  # Кнопка следующей страницы
+        self.btnNextPage.setText("Следующая  ▶") # Иконка
         self.labelPageInfo.setAlignment(Qt.AlignmentFlag.AlignCenter)  # Центрирование текста в лейбле
       
-        self.btnManageUsers.setStyleSheet("""
-                QPushButton {
-                    text-align: center;
-                    padding: 8px;
-                }
-            """)
-
         # Инициализация сортировки и фильтров
         self.sort_order = Qt.SortOrder.DescendingOrder  # Новые сверху
         self.filters = {}  # Для хранения активных фильтров
-        self.col_names = ["test_number", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]  # Имена колонок
+        self._search_text = ""  # Текущий поисковый запрос
+        self._period_filter_idx = 0  # Индекс фильтра по периоду
+        self._col_sort_orders = {}  # Порядок сортировки для каждой колонки отдельно
+        self.col_names = ["test_number", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]
 
         # Кнопки действий
         self.btnAdd.clicked.connect(self.add_test)  # Кнопка добавления
+        self.btnAdd.setIcon(QIcon("icons/plus.png")) # Иконка
         self.btnEdit.clicked.connect(self.edit_test)  # Кнопка редактирования
+        self.btnEdit.setIcon(QIcon("icons/edit.png")) # Иконка
         self.btnDelete.clicked.connect(self.delete_test)  # Кнопка удаления
+        self.btnDelete.setIcon(QIcon("icons/trash.png")) # Иконка
+        self.btnRefresh.clicked.connect(self.refresh_table)  # Кнопка обновления
+        self.btnRefresh.setIcon(QIcon("icons/refresh.png")) # Иконка
+        self.btnExport.clicked.connect(self.export_to_excel)  # Экспорт в Excel
+        self.btnExport.setIcon(QIcon("icons/export_excel.png")) # Иконка
+        self.btnResetFilters.clicked.connect(self.reset_all_filters)  # Сброс фильтров
+        self.btnResetFilters.setIcon(QIcon("icons/reset_filter.png")) # Иконка
 
         self.btnEquipmentCatalog.clicked.connect(self.open_equipment_catalog) # Оснастка
+        self.btnEquipmentCatalog.setIcon(QIcon("icons/ball.png")) # Иконка
+
+        self.btnManageUsers.setIcon(QIcon("icons/ball-valve.png")) # Иконка
+        self.btnAnalytics.setIcon(QIcon("icons/analytics.png")) # Иконка
+
+        # Поиск: реагируем на каждое изменение текста с небольшой задержкой
+        self.lineEditSearch.textChanged.connect(self.on_search_changed)
+
+        # Фильтр по периоду
+        self.comboFilterPeriod.addItems(["Все периоды", "Текущий год", "Текущий квартал", "Текущий месяц", "Произвольный период"])
+        self.comboFilterPeriod.currentIndexChanged.connect(self.on_period_filter_changed)
+        self.dateEditFrom.setDate(QDate.currentDate().addMonths(-1))
+        self.dateEditTo.setDate(QDate.currentDate())
+        self.dateEditFrom.setVisible(False)
+        self.dateEditTo.setVisible(False)
+        self.labelDateTo.setVisible(False)
+        self.dateEditFrom.dateChanged.connect(lambda: self.load_page_reset())
+        self.dateEditTo.dateChanged.connect(lambda: self.load_page_reset())
 
         # Таблица
         self.tableView.doubleClicked.connect(self.open_detail_window)  # Двойной клик для просмотра
@@ -159,10 +216,240 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.update_page_info()  # Обновление информации о страницах
         self.go_to_last_page()  # Переход на последнюю страницу
 
-        self.tableView.setItemDelegateForColumn(9, StatusDelegate(self))  # колонка "Результат" окрашивается в нужный цвет
+        self.tableView.setItemDelegateForColumn(9, StatusDelegate(self))  # колонка статуса — бейдж
+        # Лёгкий тинт строки для всех остальных колонок
+        self._row_tint = RowTintDelegate(self)
+        for col in range(9):
+            self.tableView.setItemDelegateForColumn(col, self._row_tint)
 
-        self.installEventFilter(self)
+        # === КОНТЕКСТНОЕ МЕНЮ ПО ПКМ НА СТРОКЕ ===
+        self.tableView.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tableView.customContextMenuRequested.connect(self.show_row_context_menu)
+
+        # === ПАНЕЛЬ АКТИВНЫХ ФИЛЬТРОВ (чипы) ===
+        self._chip_panel = QWidget(self.centralwidget)
+        self._chip_panel.setObjectName("chipPanel")
+        self._chip_panel.setMaximumHeight(36)
+        self._chip_layout = QHBoxLayout(self._chip_panel)
+        self._chip_layout.setContentsMargins(8, 2, 8, 2)
+        self._chip_layout.setSpacing(6)
+        self._chip_panel.setVisible(False)
+
+        # Вставляем панель чипов между filterPanel и tableView
+        self.verticalLayout.insertWidget(2, self._chip_panel)
+
+        # === СТАТУС-БАР: имя пользователя ===
+        fio  = (self.user or {}).get('fio', '—')
+        role = (self.user or {}).get('role', '—')
+        user_label = QLabel(f"  👤 {fio}  |  Роль: {role}")
+        user_label.setStyleSheet("color: #6b7280; font-size: 9pt;")
+        self.statusbar.addPermanentWidget(user_label)
+        self._status_hint = QLabel("")
+        self._status_hint.setStyleSheet("color: #9ca3af; font-size: 9pt;")
+        self.statusbar.addWidget(self._status_hint)
+
+        # Подсказка для поиска
+        self.lineEditSearch.setToolTip(
+            "Поиск по номеру, названию, DN, PN, виду испытания, статусу, цели, заключению.\n"
+            "Используйте * для сужения: кран*давление*2025"
+        )
+        self.lineEditSearch.setPlaceholderText(" Поиск по номеру, названию, DN, PN...  (используйте * для сужения: кран*давление)")
+
     
+    # ─────────────────────────────────────────────────────────────
+    #  КОНТЕКСТНОЕ МЕНЮ СТРОКИ
+    # ─────────────────────────────────────────────────────────────
+    def show_row_context_menu(self, pos):
+        index = self.tableView.indexAt(pos)
+        if not index.isValid():
+            return
+
+        row = index.row()
+        test_id = int(self.model.data(self.model.index(row, 10)))
+        test_num = str(self.model.data(self.model.index(row, 0)) or "")
+        role = (self.user or {}).get('role', 'viewer')
+
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu { background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px; }
+            QMenu::item { padding: 7px 20px 7px 12px; border-radius: 4px; font-size: 9.5pt; }
+            QMenu::item:selected { background: #eff6ff; color: #1e3a8a; }
+            QMenu::separator { height: 1px; background: #e5e7eb; margin: 3px 8px; }
+        """)
+
+        act_view = menu.addAction("🔍  Открыть просмотр")
+        act_edit = menu.addAction("✏️  Редактировать")
+        act_edit.setEnabled(role in ('admin', 'user'))
+        menu.addSeparator()
+
+        act_copy = menu.addAction(f"📋  Копировать номер  ({test_num})")
+        act_links = menu.addAction("🔗  Открыть связанные тесты")
+        menu.addSeparator()
+
+        submenu_report = menu.addMenu("📄  Сформировать отчёт")
+        submenu_report.setStyleSheet(menu.styleSheet())
+        act_pdf  = submenu_report.addAction("PDF протокол")
+        act_docx = submenu_report.addAction("Word (.docx)")
+        menu.addSeparator()
+
+        act_delete = menu.addAction("🗑️  Удалить")
+        act_delete.setEnabled(role == 'admin')
+
+        chosen = menu.exec(self.tableView.viewport().mapToGlobal(pos))
+
+        if chosen == act_view:
+            dialog = DetailWindow(self, mode="view")
+            self.load_data_to_dialog(test_id, dialog)
+            dialog.show()
+            self.detail_windows.append(dialog)
+            dialog.finished.connect(lambda r: self.safe_remove_dialog(dialog))
+
+        elif chosen == act_edit:
+            dialog = DetailWindow(self, mode="edit")
+            dialog.test_id = test_id
+            self.load_data_to_dialog(test_id, dialog)
+            dialog.data_saved.connect(lambda: self.save_dialog_data(dialog))
+            dialog.finished.connect(lambda r: self.on_detail_finished(dialog, r))
+            dialog.show()
+            self.detail_windows.append(dialog)
+
+        elif chosen == act_copy:
+            QApplication.clipboard().setText(test_num)
+            self._status_hint.setText(f"Скопировано: {test_num}")
+
+        elif chosen == act_links:
+            # Открываем окно просмотра сразу на вкладке «Связь»
+            dialog = DetailWindow(self, mode="view")
+            self.load_data_to_dialog(test_id, dialog)
+            # Переключаем на вкладку связей если она есть
+            if hasattr(dialog, 'tabWidget'):
+                for i in range(dialog.tabWidget.count()):
+                    if "связ" in dialog.tabWidget.tabText(i).lower():
+                        dialog.tabWidget.setCurrentIndex(i)
+                        break
+            dialog.show()
+            self.detail_windows.append(dialog)
+            dialog.finished.connect(lambda r: self.safe_remove_dialog(dialog))
+
+        elif chosen == act_pdf:
+            self._generate_report(test_id, fmt="pdf")
+
+        elif chosen == act_docx:
+            self._generate_report(test_id, fmt="docx")
+
+        elif chosen == act_delete:
+            name = str(self.model.data(self.model.index(row, 6)) or "")
+            reply = QMessageBox.question(
+                self, "Подтверждение удаления",
+                f"Удалить запись?\n\n{test_num} — {name}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.db.delete_test(test_id)
+                self.load_page()
+
+    def _generate_report(self, test_id: int, fmt: str):
+        """Генерация отчёта PDF или DOCX для одной записи"""
+        try:
+            from report import generate_pdf  # или generate_docx
+            row = self.db.get_test_by_id(test_id)
+            if not row:
+                QMessageBox.warning(self, "Отчёт", "Запись не найдена")
+                return
+            ext = "PDF файлы (*.pdf)" if fmt == "pdf" else "Word файлы (*.docx)"
+            default = f"Протокол_{row[1]}.{fmt}"
+            path, _ = QFileDialog.getSaveFileName(self, "Сохранить отчёт", default, ext)
+            if not path:
+                return
+            # Открываем dialog чтобы собрать данные через DataCollector
+            from detail_window import DetailWindow
+            from report_data import DataCollector
+            dlg = DetailWindow(self, mode="view")
+            self.load_data_to_dialog(test_id, dlg)
+            data = DataCollector.collect_from_window(dlg)
+            generate_pdf(data, path)
+            QMessageBox.information(self, "Отчёт", f"Файл сохранён:\n{path}")
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка отчёта", str(e))
+
+    # ─────────────────────────────────────────────────────────────
+    #  ПАНЕЛЬ ЧИПОВ (активные фильтры)
+    # ─────────────────────────────────────────────────────────────
+    FILTER_COL_LABELS = {
+        1: "DN", 2: "PN", 3: "Вид", 4: "Ресурс", 5: "Нагрев", 9: "Статус"
+    }
+
+    def refresh_chip_panel(self):
+        """Перерисовывает панель активных фильтров"""
+        # Очищаем старые чипы
+        while self._chip_layout.count():
+            item = self._chip_layout.takeAt(0)
+            w = item.widget() if item else None
+            if w is not None:
+                w.deleteLater()
+
+        chips = []
+
+        # Чипы по столбцовым фильтрам
+        for col_idx, val in self.filters.items():
+            label = self.FILTER_COL_LABELS.get(col_idx, f"Кол.{col_idx}")
+            chips.append((f"{label}: {val}", lambda c=col_idx: self._remove_chip_filter(c)))
+
+        # Чип поиска
+        if getattr(self, '_search_text', ''):
+            chips.append((f"🔍 {self._search_text}", self._clear_search_chip))
+
+        # Чип периода
+        period_labels = ["", "Текущий год", "Текущий квартал", "Текущий месяц", "Произвольный период"]
+        pidx = getattr(self, '_period_filter_idx', 0)
+        if pidx > 0:
+            chips.append((f"📅 {period_labels[pidx]}", self._clear_period_chip))
+
+        for text, callback in chips:
+            chip = QPushButton(f"  {text}  ✕")
+            chip.setStyleSheet("""
+                QPushButton {
+                    background: #eff6ff; color: #1e40af;
+                    border: 1px solid #bfdbfe; border-radius: 12px;
+                    padding: 2px 10px; font-size: 9pt;
+                    max-height: 24px;
+                }
+                QPushButton:hover { background: #dbeafe; }
+            """)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(callback)
+            self._chip_layout.addWidget(chip)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._chip_layout.addWidget(spacer)
+
+        self._chip_panel.setVisible(bool(chips))
+
+    def _remove_chip_filter(self, col_idx: int):
+        self.filters.pop(col_idx, None)
+        self.load_page_reset()
+        self.refresh_chip_panel()
+
+    def _clear_search_chip(self):
+        self._search_text = ""
+        self.lineEditSearch.blockSignals(True)
+        self.lineEditSearch.clear()
+        self.lineEditSearch.blockSignals(False)
+        self.load_page_reset()
+        self.refresh_chip_panel()
+
+    def _clear_period_chip(self):
+        self._period_filter_idx = 0
+        self.comboFilterPeriod.blockSignals(True)
+        self.comboFilterPeriod.setCurrentIndex(0)
+        self.comboFilterPeriod.blockSignals(False)
+        self.dateEditFrom.setVisible(False)
+        self.dateEditTo.setVisible(False)
+        self.labelDateTo.setVisible(False)
+        self.load_page_reset()
+        self.refresh_chip_panel()
+
     def migrate_test_numbers(self): # Миграция номеров тестов (если нужно)
         tests = self.db.get_all_tests()  # Получение всех записей
         for row in tests:
@@ -224,17 +511,57 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         count = query.value(0)
         return count + 1
 
-    def build_where(self):  # Построение WHERE-условия для фильтров
-        conditions = []  # Список условий
-        binds = []  # Значения для привязки
+    def build_where(self):  # Построение WHERE-условия для фильтров и поиска
+        conditions = []
+        binds = []
+
+        # === 1. Фильтры по столбцам (правый клик по заголовку) ===
         for col_idx, val in self.filters.items():
-            col = self.col_names[col_idx]  # Имя колонки
+            col = self.col_names[col_idx]
             if col == "heat_temp":
                 conditions.append("heat = ?")
                 binds.append("Да" if val == "Да" else "Нет")
             else:
                 conditions.append(f"{col} = ?")
                 binds.append(val)
+
+        # === 2. Полнотекстовый поиск по строке поиска ===
+        # Поддерживает * как разделитель слов (сужает поиск через AND)
+        search_text = getattr(self, '_search_text', '').strip()
+        if search_text:
+            # Разбиваем по * — каждый фрагмент должен встречаться хоть в одном поле
+            parts = [p.strip() for p in search_text.split('*') if p.strip()]
+            search_cols = ["test_number", "test_name", "dn", "pn", "test_type", "status", "goal", "conclusion"]
+            for part in parts:
+                like_val = f"%{part}%"
+                sub_conds = " OR ".join([f"LOWER({col}) LIKE LOWER(?)" for col in search_cols])
+                conditions.append(f"({sub_conds})")
+                binds.extend([like_val] * len(search_cols))
+
+        # === 3. Фильтр по периоду ===
+        period_idx = getattr(self, '_period_filter_idx', 0)
+        if period_idx == 1:  # Текущий год
+            year = QDate.currentDate().year()
+            conditions.append("substr(date_start, 1, 4) = ?")
+            binds.append(str(year))
+        elif period_idx == 2:  # Текущий квартал
+            today = QDate.currentDate()
+            q_start = QDate(today.year(), ((today.month() - 1) // 3) * 3 + 1, 1)
+            q_end = q_start.addMonths(3).addDays(-1)
+            conditions.append("date_start >= ? AND date_start <= ?")
+            binds.extend([q_start.toString("yyyy-MM-dd"), q_end.toString("yyyy-MM-dd")])
+        elif period_idx == 3:  # Текущий месяц
+            today = QDate.currentDate()
+            m_start = QDate(today.year(), today.month(), 1)
+            m_end = m_start.addMonths(1).addDays(-1)
+            conditions.append("date_start >= ? AND date_start <= ?")
+            binds.extend([m_start.toString("yyyy-MM-dd"), m_end.toString("yyyy-MM-dd")])
+        elif period_idx == 4:  # Произвольный период
+            d_from = self.dateEditFrom.date().toString("yyyy-MM-dd")
+            d_to = self.dateEditTo.date().toString("yyyy-MM-dd")
+            conditions.append("date_start >= ? AND date_start <= ?")
+            binds.extend([d_from, d_to])
+
         where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
         return where_clause, binds
 
@@ -271,17 +598,15 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # 3. Определяем порядок сортировки
         for col_idx in self.sort_columns:
-            if col_idx == 0:  # ← Специально для колонки "№"
-                order = "DESC" if self.sort_order == Qt.SortOrder.DescendingOrder else "ASC"
-                # Сортируем по году (первые 2 символа после '-') и номеру (после '-')
-                sort_parts.append(f"SUBSTR(test_number, 1, 2) {order}")     # 25, 26
-                sort_parts.append(f"CAST(SUBSTR(test_number, 4) AS INTEGER) {order}")  # 001 → 1
+            col_order = self._col_sort_orders.get(col_idx, Qt.SortOrder.AscendingOrder)
+            order = "DESC" if col_order == Qt.SortOrder.DescendingOrder else "ASC"
+            if col_idx == 0:  # Колонка "№" — сортируем умно по году и номеру
+                sort_parts.append(f"SUBSTR(test_number, 1, 2) {order}")
+                sort_parts.append(f"CAST(SUBSTR(test_number, 4) AS INTEGER) {order}")
             elif col_idx == 5:  # Нагрев
-                order = "DESC" if self.sort_order == Qt.SortOrder.DescendingOrder else "ASC"
                 sort_parts.append(f"heat {order}, temp {order}")
             else:
                 base_col = sort_map.get(col_idx, "id")
-                order = "DESC" if self.sort_order == Qt.SortOrder.DescendingOrder else "ASC"
                 sort_parts.append(f"{base_col} {order}")
         sort_col = ", ".join(sort_parts) + ", id ASC" if sort_parts else "id ASC"
 
@@ -289,7 +614,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         query_str = f"""
             SELECT test_number, dn, pn, test_type, resource,
                 CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
-                test_name, date_start, date_end, status, id
+                test_name,
+                CASE WHEN date_start != '' AND date_start IS NOT NULL
+                     THEN strftime('%d.%m.%Y', date_start) ELSE '' END AS date_start,
+                CASE WHEN date_end != '' AND date_end IS NOT NULL
+                     THEN strftime('%d.%m.%Y', date_end) ELSE '' END AS date_end,
+                status, id
             FROM tests{where_clause}
             ORDER BY {sort_col}
             LIMIT {self.page_size} OFFSET {self.current_page * self.page_size}
@@ -368,28 +698,138 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         else:
             self.filters[col_index] = value
         self.go_to_last_page()
+        self.refresh_chip_panel()
+
+    def on_search_changed(self, text: str):
+        """Вызывается при изменении строки поиска"""
+        self._search_text = text
+        self.current_page = 0
+        self.load_page()
+        self.update_page_info()
+        self.refresh_chip_panel()
+
+    def on_period_filter_changed(self, idx: int):
+        """Переключение фильтра по периоду"""
+        self._period_filter_idx = idx
+        show_custom = (idx == 4)
+        self.dateEditFrom.setVisible(show_custom)
+        self.dateEditTo.setVisible(show_custom)
+        self.labelDateTo.setVisible(show_custom)
+        self.load_page_reset()
+        self.refresh_chip_panel()
+
+    def load_page_reset(self):
+        """Сброс на первую страницу и перезагрузка"""
+        self.current_page = 0
+        self.load_page()
+        self.update_page_info()
+
+    def reset_all_filters(self):
+        """Сбрасывает все фильтры, поиск и период"""
+        self.filters = {}
+        self._search_text = ""
+        self._period_filter_idx = 0
+        self.lineEditSearch.blockSignals(True)
+        self.lineEditSearch.clear()
+        self.lineEditSearch.blockSignals(False)
+        self.comboFilterPeriod.blockSignals(True)
+        self.comboFilterPeriod.setCurrentIndex(0)
+        self.comboFilterPeriod.blockSignals(False)
+        self.dateEditFrom.setVisible(False)
+        self.dateEditTo.setVisible(False)
+        self.labelDateTo.setVisible(False)
+        self.current_page = 0
+        self.load_page()
+        self.update_page_info()
+        self.refresh_chip_panel()
+
+    def refresh_table(self):
+        """Обновляет таблицу без сброса фильтров"""
+        self.load_page()
+        self.update_page_info()
+
+    def export_to_excel(self):
+        """Экспортирует текущую (отфильтрованную) выборку в Excel"""
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", "", "Excel файлы (*.xlsx)")
+        if not path:
+            return
+        try:
+            where_clause, binds = self.build_where()
+            sort_col = "id ASC"
+            query_str = f"""
+                SELECT test_number, dn, pn, test_type, resource,
+                    CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
+                    test_name, date_start, date_end, status
+                FROM tests{where_clause}
+                ORDER BY {sort_col}
+            """
+            query = QSqlQuery(self.db.db)
+            query.prepare(query_str)
+            for i, val in enumerate(binds):
+                query.bindValue(i, val)
+            query.exec()
+            headers = ["№", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Статус"]
+            rows = []
+            while query.next():
+                rows.append([query.value(i) for i in range(10)])
+            df = pd.DataFrame(rows, columns=headers)
+            df.to_excel(path, index=False)
+            QMessageBox.information(self, "Экспорт", f"Файл сохранён:\n{path}")
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка экспорта", str(e))
 
     def sort_by_column(self, logical_index: int):
+        """
+        Единственный обработчик клика по заголовку.
+        - Обычный клик: сортировка по одной колонке, повторный — меняет порядок ASC/DESC.
+        - Ctrl+клик: добавляет колонку к многоколоночной сортировке.
+        """
         modifiers = QApplication.keyboardModifiers()
 
         if modifiers == Qt.KeyboardModifier.ControlModifier:
-            # Множественная сортировка: добавляем колонку
+            # Многоколоночная сортировка — добавляем/переключаем
             if logical_index not in self.sort_columns:
                 self.sort_columns.append(logical_index)
+                self._col_sort_orders[logical_index] = Qt.SortOrder.AscendingOrder
+            else:
+                # Переключаем порядок для этой колонки
+                cur = self._col_sort_orders.get(logical_index, Qt.SortOrder.AscendingOrder)
+                self._col_sort_orders[logical_index] = (
+                    Qt.SortOrder.DescendingOrder if cur == Qt.SortOrder.AscendingOrder
+                    else Qt.SortOrder.AscendingOrder
+                )
         else:
             # Одиночная сортировка
-            self.sort_columns = [logical_index]
-            # Переключение направления
-            self.sort_order = (Qt.SortOrder.DescendingOrder 
-                            if getattr(self, 'sort_order', Qt.SortOrder.AscendingOrder) == Qt.SortOrder.AscendingOrder 
-                            else Qt.SortOrder.AscendingOrder)
+            if self.sort_columns == [logical_index]:
+                # Та же колонка — переключаем порядок
+                cur = self._col_sort_orders.get(logical_index, Qt.SortOrder.AscendingOrder)
+                self._col_sort_orders[logical_index] = (
+                    Qt.SortOrder.DescendingOrder if cur == Qt.SortOrder.AscendingOrder
+                    else Qt.SortOrder.AscendingOrder
+                )
+            else:
+                # Новая колонка — сбрасываем, начинаем по убыванию
+                self.sort_columns = [logical_index]
+                self._col_sort_orders[logical_index] = Qt.SortOrder.DescendingOrder
+
+        # Обновляем визуальный индикатор стрелки в заголовке
+        header = self.tableView.horizontalHeader()
+        order = self._col_sort_orders.get(logical_index, Qt.SortOrder.AscendingOrder)
+        header.setSortIndicator(logical_index, order)
+        header.setSortIndicatorShown(True)
+
+        # Синхронизируем sort_order для load_page (используется как fallback)
+        self.sort_order = self._col_sort_orders.get(logical_index, Qt.SortOrder.AscendingOrder)
+
+        self.current_page = 0  # При смене сортировки возвращаемся на первую страницу
         self.load_page()
+        self.update_page_info()
 
     def save_dialog_data(self, dialog: DetailWindow):
         print("СИГНАЛ ПОЛУЧЕН! Начинаем сохранение...")
         
         data = self.collect_all_data_from_dialog(dialog)
-        if not data or len(data) != 29:
+        if not data or len(data) < 29:
             print(f"ОШИБКА: неверное количество полей: {len(data) if data else 'None'}")
             return
 
@@ -672,7 +1112,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             if dialog.comboBoxTestType:
                 dialog.comboBoxTestType.setCurrentText(row[4])  # Вид испытания
             if dialog.checkBoxResource:
-                dialog.checkBoxResource.setChecked(row[6] == "Да") # Ресурс
+                dialog.checkBoxResource.setChecked(row[5] == "Да") # Ресурс
             if dialog.checkBoxHeat:
                 dialog.checkBoxHeat.setChecked(row[6] == "Да")  # Нагрев
             if dialog.spinBoxTemp:
@@ -791,10 +1231,21 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def delete_test(self): # Удаление записи
         current_index = self.tableView.currentIndex()
         if not current_index.isValid():
+            QMessageBox.warning(self, "Удаление", "Выберите запись для удаления")
             return
         row = current_index.row()
         test_id_index = self.model.index(row, 10)
         test_id = int(self.model.data(test_id_index, Qt.ItemDataRole.DisplayRole))
+        # Получаем название для подтверждения
+        name_index = self.model.index(row, 6)
+        name = self.model.data(name_index) or ""
+        reply = QMessageBox.question(
+            self, "Подтверждение удаления",
+            f"Удалить запись?\n\n{name}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         self.db.delete_test(test_id)
         self.load_page() # Обновление страницы после удаления
 
@@ -823,6 +1274,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         pages = (total + self.page_size - 1) // self.page_size if total > 0 else 1
         current = self.current_page + 1
         self.labelPageInfo.setText(f"Страница {current} из {pages}")
+        self.labelTotalRecords.setText(f"Всего записей: {total}")
         self.btnPrevPage.setEnabled(current > 1)
         self.btnNextPage.setEnabled(current < pages)
 
@@ -849,24 +1301,29 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def open_equipment_catalog(self): # Открывает окно справочника оснастки
         dialog = EquipmentCatalogDialog(self) # ← передаём self (MainWindow)
         dialog.exec()
-          
-    def on_header_clicked(self, logical_index): # Обработчик клика по заголовку (с поддержкой Ctrl)
-        modifiers = QApplication.keyboardModifiers()
-        
-        if modifiers == Qt.KeyboardModifier.ControlModifier:
-            # Добавляем колонку в сортировку
-            if logical_index not in self.sort_columns:
-                self.sort_columns.append(logical_index)
-        else:
-            # Одиночная сортировка
-            self.sort_columns = [logical_index]
-            self.sort_order = (Qt.SortOrder.DescendingOrder 
-                            if self.sort_order == Qt.SortOrder.AscendingOrder 
-                            else Qt.SortOrder.AscendingOrder)
-        
-        self.sort_column = logical_index  # Для совместимости
-        self.load_page()
     
+    def apply_modern_style(self):
+        """Применяет современный стиль к главному окну"""
+        # Улучшаем таблицу
+        self.tableView.setAlternatingRowColors(True)
+        self.tableView.setShowGrid(True)
+        self.tableView.verticalHeader().setVisible(False)
+        self.tableView.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tableView.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)  # Shift + выбор
+
+        header = self.tableView.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.setMinimumSectionSize(80)
+        header.setStretchLastSection(False)
+
+        # Стиль для статус-бара и кнопок f8f9fa  dee2e6
+        self.statusbar.setStyleSheet("""
+            QStatusBar {
+                background-color: #f8f9fa;
+                border-top: 1px solid #dee2e6;
+            }
+        """)
+          
     def eventFilter(self, obj, event):
         if obj == self and event.type() in (QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
             self.raise_()

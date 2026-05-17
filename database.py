@@ -145,8 +145,9 @@ class Database:
                 goal, object_items, construction_text, construction_photos, tasks,
                 input_control, intermediate_control, output_control, cycles,
                 analysis_text, analysis_photos, conclusion, status, last_modified, modified_by, issued_by, conducted_by,
-                load_method, medium, test_methodology
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                load_method, medium, test_methodology,
+                equipment_json, torque_test_enabled, torque_input_json, torque_output_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''')
         for i, value in enumerate(data):
             query.bindValue(i, value)
@@ -182,7 +183,8 @@ class Database:
                 input_control = ?, intermediate_control = ?, output_control = ?, cycles = ?,
                 analysis_text = ?, analysis_photos = ?, conclusion = ?, status = ?,
                 last_modified = ?, modified_by = ?, issued_by = ?, conducted_by = ?,
-                load_method = ?, medium = ?, test_methodology = ?
+                load_method = ?, medium = ?, test_methodology = ?,
+                equipment_json = ?, torque_test_enabled = ?, torque_input_json = ?, torque_output_json = ?
             WHERE id = ?
         ''')
         for i, value in enumerate(data):

@@ -22,8 +22,8 @@ class AppStyle:
     # === РАЗМЕРЫ ===
     PADDING = 8
     MARGIN = 8
-    BORDER_RADIUS = 8
-    BUTTON_HEIGHT = 36
+    BORDER_RADIUS = 4
+    BUTTON_HEIGHT = 32
 
     @staticmethod
     def global_stylesheet() -> str:
@@ -53,7 +53,7 @@ class AppStyle:
             font-size: {AppStyle.FONT_SIZE_TITLE}pt;
         }}
 
-        /* === КНОПКИ === */
+        /* === КНОПКИ (глобально) === */
         QPushButton {{
             background-color: {AppStyle.ACCENT};
             color: white;
@@ -61,7 +61,7 @@ class AppStyle:
             padding: {AppStyle.PADDING}px 16px;
             border-radius: {AppStyle.BORDER_RADIUS}px;
             font-weight: 500;
-            min-height: {AppStyle.BUTTON_HEIGHT - 10}px;
+            /* min-height здесь НЕ задаём — управляем через тулбар ниже */
         }}
         QPushButton:hover {{
             background-color: {AppStyle.ACCENT_HOVER};
@@ -154,6 +154,37 @@ class AppStyle:
         QScrollBar::handle:vertical:hover {{
             background: {AppStyle.ACCENT};
         }}
+            
+        /* === ТУЛБАР === */
+        QWidget#topToolbar, QWidget#filterPanel {{
+            background-color: #ffffff;
+            border-bottom: 1px solid #e5e7eb;
+        }}
+
+        /* ══════════════════════════════════════════════════════
+           КНОПКИ ТУЛБАРА — редактируй размер ТОЛЬКО здесь.
+           Высота контейнера задаётся в main_window_ui.py:
+             topToolbar.setMaximumSize(..., 55)  ← меняй 55
+           Если кнопки не влезают — увеличь оба значения.
+        ══════════════════════════════════════════════════════ */
+        QWidget#topToolbar QPushButton {{
+            min-height: 30px;      /* ← высота кнопок  */
+            padding: 4px 14px;     /* ← отступы        */
+            font-size: 9.5pt;      /* ← шрифт          */
+            border-radius: 6px;
+        }}
+
+
+        /* Убираем стрелки у QDateEdit и делаем компактнее */
+        QDateEdit {{
+            max-width: 135px;
+            min-width: 120px;
+        }}
+
+        QDateEdit::down-button, QDateEdit::up-button {{
+            width: 16px;
+        }}
+
         """
 
     @staticmethod

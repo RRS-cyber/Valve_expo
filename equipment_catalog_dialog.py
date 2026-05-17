@@ -18,49 +18,69 @@ class CenterDelegate(QStyledItemDelegate):
 
 
 class EquipmentCatalogDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, selection_mode=False):
         super().__init__(parent)
         self.main_window = parent
+        self.selection_mode = selection_mode  # True — режим выбора из detail_window
 
-        self.is_loading = False   # ← НОВОЕ: флаг загрузки данных
+        self.is_loading = False
 
         from ui.equipment_catalog_dialog_ui import Ui_EquipmentCatalogDialog
         self.ui = Ui_EquipmentCatalogDialog()
         self.ui.setupUi(self)
 
-        self.setWindowTitle("Справочник оснастки")
+        self.setWindowTitle("Справочник оснастки" if not selection_mode else "Выбор оснастки")
         
-        self.table = self.ui.tableWidgetEquipment  # для удобства
+        self.table = self.ui.tableWidgetEquipment
 
-        # === Настройка таблицы ===
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels([
             "Обозначение", "Наименование", "Код 1С", "Местоположение", "Количество"
         ])
 
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | 
-                                  QAbstractItemView.EditTrigger.AnyKeyPressed)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers if selection_mode
+            else QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.AnyKeyPressed
+        )
         
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)  # ← Позволяет Shift + выделение
-        
-        self.table.setSortingEnabled(True)                    # ← Включаем сортировку
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setSortingEnabled(True)
 
-        # Центрирование текста
         for col in range(5):
             header = self.table.horizontalHeaderItem(col)
             if header:
                 header.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItemDelegateForColumn(col, CenterDelegate())
 
-        # === Новый функционал ===
-        self.setup_search()           # Поиск
-        self.setup_buttons()          # Кнопки
+        self.setup_search()
+        self.setup_buttons()
 
-        # Подключаем сигнал изменения ячейки
-        self.table.itemChanged.connect(self.on_item_changed)
+        if not selection_mode:
+            self.table.itemChanged.connect(self.on_item_changed)
+        else:
+            # В режиме выбора: двойной клик = принять, добавляем кнопку "Добавить выбранное"
+            from PySide6.QtWidgets import QPushButton, QHBoxLayout
+            self.ui.btnAdd.setText("Добавить выбранное")
+            self.ui.btnAdd.clicked.disconnect()
+            self.ui.btnAdd.clicked.connect(self.accept)
+            self.ui.btnDelete.setVisible(False)
+            self.ui.btnRefresh.setVisible(False)
+            self.ui.btnExport.setVisible(False)
+            self.table.doubleClicked.connect(lambda: self.accept())
 
         self.load_data()
+
+    def get_selected_items(self):
+        """Возвращает список выбранных строк как (designation, name, code_1c, location, quantity)"""
+        result = []
+        for idx in self.table.selectionModel().selectedRows():
+            row = idx.row()
+            result.append(tuple(
+                (self.table.item(row, c) or QTableWidgetItem("")).text()
+                for c in range(5)
+            ))
+        return result
 
     def setup_search(self):
         """Настраивает поле поиска"""

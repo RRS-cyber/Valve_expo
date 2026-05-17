@@ -4,10 +4,10 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QTableWidgetItem, QListWidgetItem,
     QAbstractItemView, QPushButton, QLabel, QListWidget, QTableView, QVBoxLayout,
     QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass,
-    QInputDialog 
+    QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget
 )
-from PySide6.QtGui import QPixmap, QIcon
-from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent
+from PySide6.QtGui import QPixmap, QIcon, QDesktopServices
+from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QUrl
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
 from PySide6.QtCore import Signal
 from ui.detail_window_ui import Ui_DetailWindow
@@ -18,8 +18,8 @@ from reportlab.lib import colors
 from reportlab.lib.units import mm
 from typing import Optional
 from report_data import DataCollector
-from report import generate_pdf  # Предполагается, что есть report.py
-from Styles import AppStyle # Подключение файла со стилем программы
+from report import generate_pdf
+from Styles import AppStyle
 
 
 # Класс-работник для обработки изображений в фоне
@@ -129,7 +129,8 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidgetSpec.horizontalHeader().resizeSection(0, 200)
             self.tableWidgetSpec.horizontalHeader().resizeSection(1, 250)
             self.tableWidgetSpec.horizontalHeader().resizeSection(2, 120)
-            self.tableWidgetSpec.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)  # Растягиваем "Наименование" # type: ignore
+            self.tableWidgetSpec.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Растягиваем "Наименование" # type: ignore
+            self._setup_table_selection(self.tableWidgetSpec)  # Делегат — выравнивание не теряется после загрузки
         
         if hasattr(self, 'tableWidget'):  # Таблица в табе "Испытание" - "Входной контроль"
             self.tableWidget.setColumnCount(2)  # Установка 2 столбцов
@@ -161,6 +162,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidget_4.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка строк равномерно
             self.tableWidget_4.horizontalHeader().setFixedHeight(60)
             self.tableWidget_4.verticalHeader().setFixedWidth(260)
+            self._setup_table_selection(self.tableWidget_4)  # Делегат — выравнивание не теряется после загрузки
             
             row_count = self.tableWidget_4.rowCount()  # Кол-во строк
             col_count = self.tableWidget_4.columnCount()  # Кол-во столбцов
@@ -193,42 +195,62 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 if item:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         
-        for table in [self.tableWidgetTorqueInput, self.tableWidgetTorqueOutput]:  # Таблицы в табе "Оснастка и др" - "Замер моменты кручения входной / выходной контроли"
-            if hasattr(self, table.objectName()):
-                header = table.horizontalHeader()
-                header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-                header.resizeSection(0, 140)  # Подача
-                header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-                header.resizeSection(1, 140)  # Перепад давления
-                header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-                header.resizeSection(2, 160)  # Расчётный момент
-                header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-                header.resizeSection(3, 160)  # Фактический момент
-                
-                # Центрируем текст во всех ячейках
-                for r in range(table.rowCount()):
-                    for c in range(table.columnCount()):
-                        item = table.item(r, c)
-                        if item:
-                            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+         # Таблицы "Испытание на функционирование" — входной и выходной контроль момента
+        if hasattr(self, 'tableWidgetTorqueInput'):
+            t = self.tableWidgetTorqueInput
+            t.setColumnCount(4)
+            t.setHorizontalHeaderLabels([
+                "Подача\nсреды",
+                "Перепад\nдавления, МПа",
+                "Расчётный момент\nкручения, Н·м",
+                "Фактический момент\nкручения, Н·м",
+            ])
+            h = t.horizontalHeader()
+            h.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            h.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+            h.setMinimumSectionSize(80)
+            t.setWordWrap(True)
+            self._setup_table_selection(t)
+
+        if hasattr(self, 'tableWidgetTorqueOutput'):
+            t = self.tableWidgetTorqueOutput
+            t.setColumnCount(3)
+            t.setHorizontalHeaderLabels([
+                "Подача\nсреды",
+                "Расчётный момент\nкручения, Н·м",
+                "Фактический момент\nкручения, Н·м",
+            ])
+            h = t.horizontalHeader()
+            h.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            h.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+            h.setMinimumSectionSize(80)
+            t.setWordWrap(True)
+            self._setup_table_selection(t)
 
         # Настройка в зависимости от режима
         if mode == "view":
+            self._mode_label = "Режим просмотра"
             self.setWindowTitle("Детали испытания — Режим просмотра")
             self._set_read_only()
         elif mode == "edit":
+            self._mode_label = "Режим редактирования"
             self.setWindowTitle("Детали испытания — Режим редактирования")
-            if hasattr(self, 'btnOk'):
-                self.btnOK.setText("Сохранить")
+            self.btnOK.setText("Сохранить")
         else:  # add
+            self._mode_label = "Режим добавления"
             self.setWindowTitle("Детали испытания — Режим добавления")
-            if hasattr(self, 'btnOk'):
-                self.btnOK.setText("Принять")
+            self.btnOK.setText("Принять")
+            today = QDate.currentDate()
+            if hasattr(self, 'dateEditStart'):
+                self.dateEditStart.setDate(today)
+            if hasattr(self, 'dateEditEnd'):
+                self.dateEditEnd.setDate(today)
 
         # Подключение кнопок Принять / Отмена
+        # ВАЖНО: btnOK подключён ТОЛЬКО к on_accept_clicked — он сам решает закрывать или нет
         self.btnOK.clicked.connect(self.on_accept_clicked)
-        self.btnOK.clicked.connect(self.accept)  # Сохраняет изменения и закрывает
-        self.btnCancel.clicked.connect(self.reject)  # Закрывает без сохранения
+        # НЕ подключаем self.btnOK.clicked.connect(self.accept) — это вызывало двойное сохранение
+        self.btnCancel.clicked.connect(self.on_cancel_clicked_with_confirm)
 
         self.spinBoxTemp.setEnabled(self.checkBoxHeat.isChecked())
         self.checkBoxHeat.stateChanged.connect(self.toggle_temp_field)
@@ -241,27 +263,29 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             if hasattr(self, 'btnDeleteObject'):
                 self.btnDeleteObject.clicked.connect(self.on_delete_object_clicked)
 
-        # Первая группа фото
+        # Первая группа фото — сетка миниатюр, клик=превью, двойной клик=полное фото
         if hasattr(self, 'btnAddConstructionPhoto') and hasattr(self, 'listWidgetPhotos'):
-            self.btnAddConstructionPhoto.clicked.connect(lambda: self.add_photos(self.btnAddConstructionPhoto, self.listWidgetPhotos))
-            self.listWidgetPhotos.currentItemChanged.connect(lambda current, previous: self.display_photo(current, previous, self.labelConstructionPreview))
+            self._setup_photo_widget(self.listWidgetPhotos, self.labelConstructionPreview)
+            self.btnAddConstructionPhoto.clicked.connect(
+                lambda: self.add_photos(self.btnAddConstructionPhoto, self.listWidgetPhotos))
             if hasattr(self, 'btnDeleteConstructionPhoto'):
-                self.btnDeleteConstructionPhoto.clicked.connect(lambda: self.delete_photo(self.listWidgetPhotos))
+                self.btnDeleteConstructionPhoto.clicked.connect(
+                    lambda: self.delete_photo(self.listWidgetPhotos))
 
         # Вторая группа фото
         if hasattr(self, 'btnAddResultPhoto') and hasattr(self, 'listWidgetPhotos_2'):
-            self.btnAddResultPhoto.clicked.connect(lambda: self.add_photos(self.btnAddResultPhoto, self.listWidgetPhotos_2))
-            self.listWidgetPhotos_2.currentItemChanged.connect(lambda current, previous: self.display_photo(current, previous, self.labelResultPreview))
+            self._setup_photo_widget(self.listWidgetPhotos_2, self.labelResultPreview)
+            self.btnAddResultPhoto.clicked.connect(
+                lambda: self.add_photos(self.btnAddResultPhoto, self.listWidgetPhotos_2))
             if hasattr(self, 'btnDeleteResultPhoto'):
-                self.btnDeleteResultPhoto.clicked.connect(lambda: self.delete_photo(self.listWidgetPhotos_2))
+                self.btnDeleteResultPhoto.clicked.connect(
+                    lambda: self.delete_photo(self.listWidgetPhotos_2))
 
-        # Кнопка генерации отчёта
+        # Кнопка генерации отчёта PDF
         if hasattr(self, 'btnGenerateReport'):
             self.btnGenerateReport.clicked.connect(self.generate_report)
         
-        # Отмена - если нажать на ESC
-        if hasattr(self, 'btnCancel'):
-            self.btnCancel.clicked.connect(self.on_cancel_clicked_with_confirm)
+        # ESC — обрабатывается в keyPressEvent
     
         # Заполнение списков пользователями
         self._load_users_to_combobox(self.comboBoxIssuedBy)
@@ -269,6 +293,12 @@ class DetailWindow(QDialog, Ui_DetailWindow):
 
         # Окно всегда поднимается впереди остальных при клике на него мышкой
         self.setWindowFlags(Qt.WindowType.Dialog)
+
+        # Окно с кнопкой разворачивания на весь экран
+        self.setWindowFlags(Qt.WindowType.Dialog |
+                            Qt.WindowType.WindowMaximizeButtonHint |
+                            Qt.WindowType.WindowCloseButtonHint)
+
         self.installEventFilter(self)
 
     def add_photos(self, button: QPushButton, list_widget: QListWidget):
@@ -297,10 +327,45 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.comboBoxTestMethodology.addItem(name.strip())
             self.comboBoxTestMethodology.setCurrentText(name.strip())
     
+    def _setup_photo_widget(self, list_widget: QListWidget, preview_label: QLabel):
+        """Настраивает QListWidget как сетку миниатюр с превью и открытием полного фото"""
+        list_widget.setViewMode(QListWidget.ViewMode.IconMode)
+        list_widget.setIconSize(QSize(110, 100))
+        list_widget.setGridSize(QSize(130, 140))
+        list_widget.setResizeMode(QListWidget.ResizeMode.Adjust)
+        list_widget.setMovement(QListWidget.Movement.Static)
+        list_widget.setWordWrap(True)
+        list_widget.setSpacing(4)
+        list_widget.setStyleSheet("""
+            QListWidget { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px; }
+            QListWidget::item { border-radius: 4px; padding: 2px; }
+            QListWidget::item:selected { background: #dbeafe; border: 1px solid #3b82f6; }
+            QListWidget::item:hover { background: #eff6ff; }
+        """)
+        # Клик — превью справа
+        list_widget.currentItemChanged.connect(
+            lambda cur, prev: self.display_photo(cur, prev, preview_label))
+        # Двойной клик — открыть полностью
+        list_widget.itemDoubleClicked.connect(self.open_full_photo)
+
+    def open_full_photo(self, item: QListWidgetItem):
+        """Открывает фото в системном просмотрщике (двойной клик)"""
+        if not item:
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path and os.path.exists(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        else:
+            QMessageBox.warning(self, "Файл не найден", f"Файл не найден:\n{path}")
+
     def add_thumbnail_item(self, icon: QIcon, filename: str, path: str, list_widget: QListWidget):
-        """Добавляет миниатюру в QListWidget."""
-        item = QListWidgetItem(icon, filename)
+        """Добавляет миниатюру в QListWidget — сетка иконок"""
+        # Обрезаем длинное имя файла для подписи
+        display_name = filename if len(filename) <= 20 else filename[:17] + "..."
+        item = QListWidgetItem(icon, display_name)
         item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(filename)  # Полное имя — в тултипе
+        item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
         list_widget.addItem(item)
 
     def display_photo(self, current: Optional[QListWidgetItem], previous: Optional[QListWidgetItem], label: QLabel): # Отображает выбранное фото в QLabel по центру
@@ -342,64 +407,48 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self.lineEditResource.setEnabled(checked)
 
     def _set_read_only(self):
-        if hasattr(self, 'lineEditDN'):
-            self.lineEditDN.setReadOnly(True)
-        if hasattr(self, 'lineEditPN'):
-            self.lineEditPN.setReadOnly(True)
-        if hasattr(self, 'comboBoxMethod'):
-            self.comboBoxTestType.setEnabled(False)
-        if hasattr(self, 'checkBoxResource'):
-            self.checkBoxResource.setEnabled(False)
-        if hasattr(self, 'checkBoxHeat'):
-            self.checkBoxHeat.setEnabled(False)
-        if hasattr(self, 'spinBoxTemp'):
-            self.spinBoxTemp.setEnabled(False)
-        if hasattr(self, 'lineEditTestName'):
-            self.lineEditTestName.setReadOnly(True)
-        if hasattr(self, 'dateEditStart'):
-            self.dateEditStart.setEnabled(False)
-        if hasattr(self, 'dateEditEnd'):
-            self.dateEditEnd.setEnabled(False)
-        if hasattr(self, 'textEdit_3'):
-            self.textEditGoal.setReadOnly(True)
-        if hasattr(self, 'tableWidgetSpec'):
-            self.tableWidgetSpec.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        if hasattr(self, 'textEdit_2'):
-            self.textEditConstruction.setReadOnly(True)
-        if hasattr(self, 'btn_add_photo'):
-            self.btnAddConstructionPhoto.setEnabled(False)
-        if hasattr(self, 'btn_del_photo'):
-            self.btnDeleteConstructionPhoto.setEnabled(False)
-        if hasattr(self, 'textEdit'):
-            self.textEditTasks.setReadOnly(True)
-        if hasattr(self, 'tableWidget'):
-            self.tableWidget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        if hasattr(self, 'tableWidget_2'):
-            self.tableWidget_2.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        if hasattr(self, 'tableWidget_3'):
-            self.tableWidget_3.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        if hasattr(self, 'tableWidget_4'):
-            self.tableWidget_4.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        if hasattr(self, 'textEdit_5'):
-            self.textEditAnalysis.setReadOnly(True)
-        if hasattr(self, 'btn_add_photo_2'):
-            self.btnAddResultPhoto.setEnabled(False)
-        if hasattr(self, 'btn_del_photo_2'):
-            self.btnDeleteResultPhoto.setEnabled(False)
-        if hasattr(self, 'textEdit_6'):
-            self.textEditConclusion.setReadOnly(True)
-        if hasattr(self, 'btnOk'):
-            self.btnOK.setEnabled(False)
-        if hasattr(self, 'dateEditLastModified'):
-            self.dateEditLastModified.setReadOnly(True)
-        if hasattr(self, 'lineEditModifiedBy'):
-            self.lineEditModifiedBy.setReadOnly(True)
-        if hasattr(self, 'comboBoxIssuedBy'):
-            self.comboBoxIssuedBy.setEnabled(False)
-        if hasattr(self, 'comboBoxConductedBy'):
-            self.comboBoxConductedBy.setEnabled(False)
-        if hasattr(self, 'comboBoxStatus'):
-            self.comboBoxStatus.setEnabled(False)
+        """Переводит все поля и кнопки в режим только для чтения (view mode)"""
+
+        # Поля ввода — только чтение
+        for name in ['lineEditDN', 'lineEditPN', 'lineEditTestName', 'lineEditModifiedBy',
+                     'lineEditResource']:
+            w = getattr(self, name, None)
+            if w: w.setReadOnly(True)
+
+        # Текстовые поля — только чтение
+        for name in ['textEditGoal', 'textEditConstruction', 'textEditTasks',
+                     'textEditAnalysis', 'textEditConclusion']:
+            w = getattr(self, name, None)
+            if w: w.setReadOnly(True)
+
+        # Виджеты — отключить
+        for name in ['comboBoxTestType', 'comboBoxTestMethodology', 'comboBoxStatus',
+                     'comboBoxIssuedBy', 'comboBoxConductedBy',
+                     'checkBoxResource', 'checkBoxHeat', 'spinBoxTemp',
+                     'dateEditStart', 'dateEditEnd', 'dateEditLastModified',
+                     'checkBoxTorqueTest']:
+            w = getattr(self, name, None)
+            if w: w.setEnabled(False)
+
+        # Таблицы — запретить редактирование
+        for name in ['tableWidgetSpec', 'tableWidget', 'tableWidget_2', 'tableWidget_3',
+                     'tableWidget_4', 'tableWidgetEquipment',
+                     'tableWidgetTorqueInput', 'tableWidgetTorqueOutput']:
+            w = getattr(self, name, None)
+            if w: w.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+
+        # ВСЕ кнопки действий — отключить (включая btnOK и btnCancel в режиме view)
+        for name in ['btnOK', 'btnCancel',
+                     'btnAddObject', 'btnDeleteObject',
+                     'btnAddConstructionPhoto', 'btnDeleteConstructionPhoto',
+                     'btnAddResultPhoto', 'btnDeleteResultPhoto',
+                     'btnAddLink', 'btnRemoveLink',
+                     'btnAddEquipment', 'btnRemoveEquipment',
+                     'btnAddRowInput', 'btnRemoveRowInput',
+                     'btnAddRowOutput', 'btnRemoveRowOutput',
+                     'btnAddMethodology']:
+            w = getattr(self, name, None)
+            if w: w.setEnabled(False)
 
     def add_spec_row(self):                      # Добавляет строку в таблицу объектов испытания
         if hasattr(self, 'tableWidgetSpec'):
@@ -422,6 +471,39 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 self.tableWidgetSpec.removeRow(current_row)
             else:
                 print("Нет выбранной строки для удаления")
+
+    def _setup_table_selection(self, table):
+        """Центрирование через делегат + сброс выделения при потере фокуса.
+        Делегат переопределяет выравнивание независимо от TextAlignmentRole у item."""
+        from PySide6.QtWidgets import QStyledItemDelegate
+        from PySide6.QtCore import Qt
+
+        class _CenterDelegate(QStyledItemDelegate):
+            def initStyleOption(self, option, index):
+                super().initStyleOption(option, index)
+                # Принудительно центрируем — перекрываем любое выравнивание у QTableWidgetItem
+                option.displayAlignment = Qt.AlignmentFlag.AlignCenter
+
+            def paint(self, painter, option, index):
+                option2 = option.__class__(option)
+                option2.displayAlignment = Qt.AlignmentFlag.AlignCenter
+                super().paint(painter, option2, index)
+
+        for col in range(table.columnCount()):
+            table.setItemDelegateForColumn(col, _CenterDelegate(table))
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        table.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+        orig = table.focusOutEvent
+        def _focus_out(event, _orig=orig, _t=table):
+            _t.clearSelection()
+            _orig(event)
+        table.focusOutEvent = _focus_out
+
+    def align_table_cells_center_1(self, tableWidget):
+        """Совместимость — теперь использует делегат"""
+        if tableWidget:
+            self._setup_table_selection(tableWidget)
 
     def setup_table_properties(self, tableWidget):
         if tableWidget:
@@ -475,12 +557,14 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 report_data.basic_params["num"] = formatted_num  # type: ignore
             file_path, _ = QFileDialog.getSaveFileName(self, "Сохранить отчёт", QDir.homePath(), "PDF files (*.pdf)")
             if file_path and report_data:
-                print(f"Попытка сохранить файл в: {file_path}")
                 try:
                     generate_pdf(report_data, file_path)
                     print(f"Файл успешно сохранён в: {file_path}")
+                    QMessageBox.information(self, "Отчёт готов",
+                        f"PDF-отчёт успешно сформирован и сохранён:\n{file_path}")
                 except Exception as e:
                     print(f"Ошибка при сохранении файла: {e}")
+                    QMessageBox.critical(self, "Ошибка генерации отчёта", str(e))
     
     def _load_users_to_combobox(self, combo: 'QComboBox'): # Заполняет QComboBox ФИО из таблицы users
         if not self._parent or not hasattr(self._parent, 'db'):
@@ -491,34 +575,78 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         while query.next():
             combo.addItem(query.value(0))
     
-    def on_accept_clicked(self): # При нажатии 'Принять' — фиксируем дату и пользователя
+    def on_accept_clicked(self):
         print("КНОПКА 'ПРИНЯТЬ' НАЖАТА!")
         if not self._parent or not hasattr(self._parent, 'user'):
             return
-        
+
+        # === ВАЛИДАЦИЯ ОБЯЗАТЕЛЬНЫХ ПОЛЕЙ ===
+        errors = []
+        if hasattr(self, 'lineEditTestName') and not self.lineEditTestName.text().strip():
+            errors.append("• Название испытания")
+        if hasattr(self, 'lineEditDN') and not self.lineEditDN.text().strip():
+            errors.append("• DN (диаметр)")
+        if hasattr(self, 'lineEditPN') and not self.lineEditPN.text().strip():
+            errors.append("• PN (давление)")
+        if hasattr(self, 'dateEditStart'):
+            if self.dateEditStart.date() == QDate(2000, 1, 1) or not self.dateEditStart.date().isValid():
+                errors.append("• Дата начала")
+
+        if errors:
+            QMessageBox.warning(
+                self, "Заполните обязательные поля",
+                "Следующие поля обязательны для заполнения:\n\n" + "\n".join(errors)
+            )
+            return  # Не сохраняем, не закрываем
+
+        # === АВТОЗАПОЛНЕНИЕ СЛУЖЕБНЫХ ПОЛЕЙ ===
         current_user = self._parent.user['fio']
-        current_data = QDateTime.currentDateTime()                     # ← берём текущую дату + время
-        date_str = current_data.toString("yyyy-MM-dd hh:mm:ss")         # ← для записи в БД
-
-        # Устанавливаем в поле "Дата и время последнего изменения"
+        current_data = QDateTime.currentDateTime()
         if hasattr(self, 'dateEditLastModified'):
-            self.dateEditLastModified.setDateTime(current_data)       # ← важно: setDateTime, а не setDate!
-
-        # Устанавливаем "Кем изменено"
+            self.dateEditLastModified.setDateTime(current_data)
         if hasattr(self, 'lineEditModifiedBy'):
             self.lineEditModifiedBy.setText(current_user)
 
-        # Сохраняем в БД (в collect_all_data_from_dialog это уже попадёт)
-        # self.data_saved.emit()
+        # === СОХРАНЕНИЕ ===
         self._parent.save_dialog_data(self)
+        self.accept()  # Закрываем только после успешной валидации и сохранения
 
-    def update_test_number_display(self, test_number: Optional[str] = None) -> None: #Обновляет QLabel с номером испытания
+    def update_window_title(self):
+        """Обновляет заголовок: Детали испытания №XX-XXX  Название — Режим"""
+        num  = ""
+        name = ""
+        dn   = ""
+        pn   = ""
+        if hasattr(self, 'label_num_exp'):
+            raw = self.label_num_exp.text()
+            num = raw.replace("Испытание №", "").replace("Испытание № ", "").strip()
+            if num in ("(новое)", ""):
+                num = ""
+        if hasattr(self, 'lineEditTestName'):
+            name = self.lineEditTestName.text().strip()
+        if hasattr(self, 'lineEditDN'):
+            dn = self.lineEditDN.text().strip()
+        if hasattr(self, 'lineEditPN'):
+            pn = self.lineEditPN.text().strip()
+
+        spec = "  ".join(filter(None, [f"DN{dn}" if dn else "", f"PN{pn}" if pn else ""]))
+        parts = [p for p in [f"№{num}" if num else "", name, spec] if p]
+        detail = "  ".join(parts)
+        mode_label = getattr(self, '_mode_label', '')
+        if detail:
+            self.setWindowTitle(f"Детали испытания  {detail} — {mode_label}")
+        else:
+            self.setWindowTitle(f"Детали испытания — {mode_label}")
+
+    def update_test_number_display(self, test_number: Optional[str] = None) -> None:
+        """Обновляет QLabel с номером испытания и заголовок окна"""
 
         if not hasattr(self, 'label_num_exp'):
             return
 
-        if test_number is not None:  # Явно проверяем на None
+        if test_number is not None:
             self.label_num_exp.setText(f"Испытание № {test_number}")
+            self.update_window_title()
             return
 
         if self.test_id and self._parent and hasattr(self._parent, 'db'):
@@ -526,63 +654,80 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 row = self._parent.db.get_test_by_id(self.test_id)
                 if row and len(row) > 1 and row[1]:
                     self.label_num_exp.setText(f"Испытание №{row[1]}")
+                    self.update_window_title()
                     return
             except Exception as e:
                 print(f"Ошибка получения номера из БД: {e}")
 
-        # Если номер не найден — показываем "новое"
         self.label_num_exp.setText("Испытание №(новое)")
+        self.update_window_title()
     
-    def keyPressEvent(self, event):                 # Перехватываем стандартный вызов ESC — спрашиваем, сохранить ли изменения
+    def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.on_cancel_clicked_with_confirm()
-            event.accept()                          # Чтобы не срабатывал стандартный reject()
+            event.accept()
         else:
             super().keyPressEvent(event)
 
-    def on_cancel_clicked_with_confirm(self):       # Общий метод для кнопки Отмена и ESC с русификацией кнопок
+    def closeEvent(self, event):
+        """Перехватываем закрытие крестиком — то же поведение что и Отмена"""
+        # Если уже решили закрыть (флаг от reject) — просто закрываем
+        if getattr(self, '_skip_confirm', False) or self.mode == "view":
+            event.accept()
+            return
+        # Если диалог уже открыт — не открываем второй
+        if getattr(self, '_confirm_in_progress', False):
+            event.ignore()
+            return
+        # В режиме редактирования/добавления — переспросить
+        if self.mode in ("edit", "add") and self.is_modified():
+            event.ignore()          # Блокируем закрытие — пусть диалог решает
+            self.on_cancel_clicked_with_confirm()
+        else:
+            event.accept()
 
-        if self.mode == "view":                     # Если окно в режиме просмотра — просто закрываем без вопросов
+    def on_cancel_clicked_with_confirm(self):
+        """Кнопка Отмена / ESC — с подтверждением если есть изменения"""
+        if self.mode == "view":
             self.reject()
             return
 
-        if self.is_modified():                      # Если есть несохранённые изменения
-                                                    # Создаём QMessageBox
-            msg_box = QMessageBox(self)
-            msg_box.setWindowTitle("Подтверждение выхода")
-            msg_box.setText("У вас есть несохранённые изменения.")
-            msg_box.setInformativeText("Сохранить перед выходом?")
-            msg_box.setIcon(QMessageBox.Icon.Question)
-            
-                                                    # Устанавливаем стандартные кнопки: YES, NO, Cancel
-            msg_box.setStandardButtons(
-                QMessageBox.StandardButton.Yes | 
-                QMessageBox.StandardButton.No | 
-                QMessageBox.StandardButton.Cancel
-            )
-            msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
-            
-                                                    # Русифицируем кнопки ЛОКАЛЬНО (после setStandardButtons!)
-            yes_button = msg_box.button(QMessageBox.StandardButton.Yes)
-            yes_button.setText("Да")
-            
-            no_button = msg_box.button(QMessageBox.StandardButton.No)
-            no_button.setText("Нет")
-            
-            cancel_button = msg_box.button(QMessageBox.StandardButton.Cancel)
-            cancel_button.setText("Отмена")
-            
-                                                    # Показываем диалог и получаем результат
-            ret = msg_box.exec()
-            
-            if ret == QMessageBox.StandardButton.Yes:
-                self.on_accept_clicked()            # Сохраняем
-                self.data_saved.emit()              # Эмитируем сигнал
-                self.accept()                       # Закрываем с сохранением
-            elif ret == QMessageBox.StandardButton.No:
-                self.reject()                       # Закрываем без сохранения                                    
-        else:                                       # Cancel — ничего не делаем, остаёмся в окне
-            self.reject()                           # Нет изменений — просто выходим
+        if not self.is_modified():
+            self.reject()
+            return
+
+        # Флаг защиты от повторного вызова (closeEvent → reject → closeEvent...)
+        if getattr(self, '_confirm_in_progress', False):
+            return
+        self._confirm_in_progress = True
+
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("Подтверждение выхода")
+        msg_box.setText("У вас есть несохранённые изменения.")
+        msg_box.setInformativeText("Сохранить перед выходом?")
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        msg_box.setStandardButtons(
+            QMessageBox.StandardButton.Yes |
+            QMessageBox.StandardButton.No |
+            QMessageBox.StandardButton.Cancel
+        )
+        msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        msg_box.button(QMessageBox.StandardButton.Yes).setText("Да")
+        msg_box.button(QMessageBox.StandardButton.No).setText("Нет")
+        msg_box.button(QMessageBox.StandardButton.Cancel).setText("Отмена")
+
+        ret = msg_box.exec()
+        self._confirm_in_progress = False  # Сбрасываем флаг ПОСЛЕ exec()
+
+        if ret == QMessageBox.StandardButton.Yes:
+            # Сохраняем и закрываем — ставим флаг чтобы closeEvent не переспрашивал
+            self._skip_confirm = True
+            self.on_accept_clicked()
+        elif ret == QMessageBox.StandardButton.No:
+            # Выходим без сохранения — ставим флаг чтобы closeEvent не переспрашивал
+            self._skip_confirm = True
+            self.reject()
+        # Cancel — ничего не делаем, остаёмся в окне
     
     def is_modified(self) -> bool:
         """Простая проверка: есть ли заполненные поля"""
@@ -597,45 +742,115 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         return any(checks)
 
     def eventFilter(self, obj, event):
-        if obj == self and event.type() in (QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
-            self.raise_()
-            self.activateWindow()
         return super().eventFilter(obj, event)
     
     def on_add_link_clicked(self):
-            """Открывает диалог выбора теста из главной таблицы"""
+        """Диалог выбора связанного испытания — таблица с поиском"""
+        if not self._parent or not hasattr(self._parent, 'db'):
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Добавить связанное испытание")
+        dlg.resize(900, 550)
+        AppStyle.apply_to_widget(dlg)
+
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(8)
+        layout.setContentsMargins(12, 12, 12, 12)
+
+        # Строка поиска
+        search_row = QHBoxLayout()
+        search_label = QLabel("Поиск:")
+        search_edit = QLineEdit()
+        search_edit.setPlaceholderText("Номер, название, DN, PN... (используйте * для сужения)")
+        search_edit.setClearButtonEnabled(True)
+        search_row.addWidget(search_label)
+        search_row.addWidget(search_edit)
+        layout.addLayout(search_row)
+
+        # Таблица
+        table = QTableView(dlg)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setAlternatingRowColors(True)
+        table.setSortingEnabled(True)
+        table.verticalHeader().setVisible(False)
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        layout.addWidget(table)
+
+        # Кнопки
+        btn_row = QHBoxLayout()
+        btn_cancel = QPushButton("Отмена")
+        btn_select = QPushButton("Добавить связь")
+        btn_select.setEnabled(False)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_select)
+        layout.addLayout(btn_row)
+
+        # Модель с поиском
+        model = QSqlQueryModel(dlg)
+
+        def reload_table(search_text=""):
             if not self._parent or not hasattr(self._parent, 'db'):
                 return
-
-            select_dialog = QDialog(self)
-            select_dialog.setWindowTitle("Выберите связанный эксперимент")
-            select_dialog.resize(800, 600)
-            
-            table = QTableView(select_dialog)
-            model = QSqlQueryModel(select_dialog)
-            
-            # Правильный способ с параметром
-            query = QSqlQuery(self._parent.db.db)  # type: ignore[attr-defined]
-            sql = "SELECT test_number, test_name, date_start, id FROM tests WHERE id != ? ORDER BY date_start DESC"
+            parts = [p.strip() for p in search_text.split('*') if p.strip()]
+            conditions: list = ["id != ?"]
+            binds: list = [self.test_id or 0]
+            search_cols = ["test_number", "test_name", "dn", "pn", "status"]
+            for part in parts:
+                sub = " OR ".join([f"LOWER({c}) LIKE LOWER(?)" for c in search_cols])
+                conditions.append(f"({sub})")
+                for _ in search_cols:
+                    binds.append(f"%{part}%")
+            where = " AND ".join(conditions)
+            sql = f"""SELECT test_number AS "Номер",
+                             test_name   AS "Название",
+                             dn          AS "DN",
+                             pn          AS "PN",
+                             CASE WHEN date_start != '' AND date_start IS NOT NULL
+                                  THEN strftime('%d.%m.%Y', date_start) ELSE '' END AS "Дата начала",
+                             status      AS "Статус",
+                             id          AS "_id"
+                      FROM tests WHERE {where}
+                      ORDER BY date_start DESC"""
+            query = QSqlQuery(self._parent.db.db)
             query.prepare(sql)
-            query.addBindValue(self.test_id or 0)
-            if not query.exec():
-                print(f"Ошибка запроса: {query.lastError().text()}")
-            
+            for v in binds:
+                query.addBindValue(v)
+            query.exec()
             model.setQuery(query)
-            
-            table.setModel(model)
-            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-            table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)  # type: ignore[attr-defined]
-            
-            layout = QVBoxLayout(select_dialog)
-            layout.addWidget(table)
-            
-            btn_select = QPushButton("Выбрать")
-            btn_select.clicked.connect(lambda: self.add_selected_link(select_dialog, table))
-            layout.addWidget(btn_select)
-            
-            select_dialog.exec()
+            table.setColumnHidden(6, True)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+        def do_select():
+            if not self._parent or not hasattr(self._parent, 'db'):
+                return
+            rows = table.selectionModel().selectedRows()
+            if not rows:
+                return
+            row = rows[0].row()
+            linked_id = int(model.index(row, 6).data())
+            if linked_id != self.test_id:
+                self._parent.db.add_link(self.test_id, linked_id)
+                self.load_links()
+            dlg.accept()
+
+        reload_table()
+        table.setModel(model)
+        table.setColumnHidden(6, True)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+        search_edit.textChanged.connect(reload_table)
+        table.selectionModel().selectionChanged.connect(
+            lambda: btn_select.setEnabled(bool(table.selectionModel().selectedRows())))
+
+        btn_select.clicked.connect(do_select)
+        btn_cancel.clicked.connect(dlg.reject)
+        table.doubleClicked.connect(lambda idx: do_select())
+
+        dlg.exec()
 
     def add_selected_link(self, select_dialog, table):
         selected = table.selectionModel().selectedRows()
@@ -674,11 +889,6 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                     item.setData(Qt.UserRole, test_id)  # type: ignore[attr-defined]
                     self.listWidgetLinks.addItem(item)
     
-    def closeEvent(self, event):
-        """Перехватываем закрытие крестиком — ведём как Отмена"""
-        self.on_cancel_clicked_with_confirm()
-        event.ignore()  # Не даём закрыться сразу — ждём решения пользователя
-    
     def on_link_double_clicked(self, item):
         """Двойной клик по элементу списка связанных экспериментов — открывает выбранный эксперимент"""
         if not self._parent:
@@ -689,65 +899,123 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self._parent.edit_test_by_id(linked_id)  # Нужно добавить этот метод в MainWindow
     
     def on_add_equipment_clicked(self):
-        """Открывает диалог выбора оснастки с множественным выбором"""
+        """Открывает справочник оснастки (EquipmentCatalogDialog) для выбора позиций"""
         if not self._parent or not hasattr(self._parent, 'db'):
             return
 
-        select_dialog = QDialog(self)
-        select_dialog.setWindowTitle("Справочник оснастки")
-        select_dialog.resize(900, 600)
+        try:
+            from equipment_catalog_dialog import EquipmentCatalogDialog
+            dlg = EquipmentCatalogDialog(self._parent, selection_mode=True)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                selected = dlg.get_selected_items()  # список (designation, name, code_1c, location, quantity)
+                current_row = self.tableWidgetEquipment.rowCount()
+                for item in selected:
+                    self.tableWidgetEquipment.insertRow(current_row)
+                    for col, val in enumerate(item):
+                        self.tableWidgetEquipment.setItem(
+                            current_row, col, QTableWidgetItem(str(val)))
+                    current_row += 1
+        except Exception as e:
+            # Fallback — если EquipmentCatalogDialog не поддерживает selection_mode
+            self._on_add_equipment_fallback()
 
-        table = QTableView(select_dialog)
-        model = QSqlQueryModel(select_dialog)
+    def _on_add_equipment_fallback(self):
+        """Резервный диалог выбора оснастки если EquipmentCatalogDialog не поддерживает selection_mode"""
+        if not self._parent or not hasattr(self._parent, 'db'):
+            return
 
-        query = QSqlQuery(self._parent.db.db)
-        query.exec("SELECT designation, name, code_1c, location, quantity FROM equipment ORDER BY name")
-        model.setQuery(query)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Выбор оснастки")
+        dlg.resize(900, 550)
+        AppStyle.apply_to_widget(dlg)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(12, 12, 12, 12)
 
-        model.setHeaderData(0, Qt.Orientation.Horizontal, "Обозначение")
-        model.setHeaderData(1, Qt.Orientation.Horizontal, "Наименование")
-        model.setHeaderData(2, Qt.Orientation.Horizontal, "Код 1С")
-        model.setHeaderData(3, Qt.Orientation.Horizontal, "Местоположение")
-        model.setHeaderData(4, Qt.Orientation.Horizontal, "Количество")
+        search_row = QHBoxLayout()
+        search_edit = QLineEdit()
+        search_edit.setPlaceholderText("Поиск по обозначению, наименованию...")
+        search_edit.setClearButtonEnabled(True)
+        search_row.addWidget(QLabel("Поиск:"))
+        search_row.addWidget(search_edit)
+        layout.addLayout(search_row)
 
-        table.setModel(model)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)  # ← Множественный выбор!
+        table = QTableView(dlg)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-
-        layout = QVBoxLayout(select_dialog)
+        table.setAlternatingRowColors(True)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
         layout.addWidget(table)
 
-        btn_select = QPushButton("Добавить выбранное")
-        btn_select.clicked.connect(lambda: self.add_selected_equipment(select_dialog, table))
-        layout.addWidget(btn_select)
+        model = QSqlQueryModel(dlg)
 
-        select_dialog.exec()
+        def reload(text=""):
+            if not self._parent or not hasattr(self._parent, 'db'):
+                return
+            parts = [p.strip() for p in text.split('*') if p.strip()]
+            conds: list = []
+            binds: list = []
+            for p in parts:
+                conds.append("(LOWER(designation) LIKE LOWER(?) OR LOWER(name) LIKE LOWER(?))")
+                binds.append(f"%{p}%")
+                binds.append(f"%{p}%")
+            where = ("WHERE " + " AND ".join(conds)) if conds else ""
+            q = QSqlQuery(self._parent.db.db)
+            q.prepare(f"SELECT designation, name, code_1c, location, quantity FROM equipment {where} ORDER BY name")
+            for v in binds:
+                q.addBindValue(v)
+            q.exec()
+            model.setQuery(q)
+            model.setHeaderData(0, Qt.Orientation.Horizontal, "Обозначение")
+            model.setHeaderData(1, Qt.Orientation.Horizontal, "Наименование")
+            model.setHeaderData(2, Qt.Orientation.Horizontal, "Код 1С")
+            model.setHeaderData(3, Qt.Orientation.Horizontal, "Местоположение")
+            model.setHeaderData(4, Qt.Orientation.Horizontal, "Кол-во")
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+
+        reload()
+        table.setModel(model)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        search_edit.textChanged.connect(reload)
+
+        btn_row = QHBoxLayout()
+        btn_cancel = QPushButton("Отмена")
+        btn_add = QPushButton("Добавить выбранное")
+        btn_row.addStretch()
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_add)
+        layout.addLayout(btn_row)
+
+        def do_add():
+            rows = table.selectionModel().selectedRows()
+            current_row = self.tableWidgetEquipment.rowCount()
+            for idx in rows:
+                r = idx.row()
+                vals = [model.index(r, c).data() or "" for c in range(5)]
+                self.tableWidgetEquipment.insertRow(current_row)
+                for col, v in enumerate(vals):
+                    self.tableWidgetEquipment.setItem(current_row, col, QTableWidgetItem(str(v)))
+                current_row += 1
+            dlg.accept()
+
+        btn_add.clicked.connect(do_add)
+        btn_cancel.clicked.connect(dlg.reject)
+        table.doubleClicked.connect(lambda: do_add())
+        dlg.exec()
 
     def add_selected_equipment(self, select_dialog, table):
-        """Добавляет все выбранные строки оснастки в таблицу"""
+        """Добавляет все выбранные строки оснастки в таблицу (legacy)"""
         selected_rows = table.selectionModel().selectedRows()
         if not selected_rows:
             return
-
         current_row = self.tableWidgetEquipment.rowCount()
-
         for model_index in selected_rows:
             row = model_index.row()
-            designation = table.model().index(row, 0).data() or ""
-            name        = table.model().index(row, 1).data() or ""
-            code_1c     = table.model().index(row, 2).data() or ""
-            location    = table.model().index(row, 3).data() or ""
-            quantity    = table.model().index(row, 4).data() or "1"  # по умолчанию 1
-
+            vals = [table.model().index(row, c).data() or "" for c in range(5)]
             self.tableWidgetEquipment.insertRow(current_row)
-            self.tableWidgetEquipment.setItem(current_row, 0, QTableWidgetItem(designation))
-            self.tableWidgetEquipment.setItem(current_row, 1, QTableWidgetItem(name))
-            self.tableWidgetEquipment.setItem(current_row, 2, QTableWidgetItem(code_1c))
-            self.tableWidgetEquipment.setItem(current_row, 3, QTableWidgetItem(location))
-            self.tableWidgetEquipment.setItem(current_row, 4, QTableWidgetItem(quantity))
+            for col, val in enumerate(vals):
+                self.tableWidgetEquipment.setItem(current_row, col, QTableWidgetItem(str(val)))
             current_row += 1
-
         select_dialog.accept()
 
     def on_remove_equipment_clicked(self):
@@ -757,13 +1025,23 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidgetEquipment.removeRow(current_row)
 
     def on_torque_test_changed(self, state):
-        """Активация/деактивация таблиц замера момента кручения"""
-        enabled = state == Qt.CheckState.Checked
-        for widget in [self.tableWidgetTorqueInput, self.tableWidgetTorqueOutput,
-                       self.btnAddRowInput, self.btnRemoveRowInput,
-                       self.btnAddRowOutput, self.btnRemoveRowOutput]:
-            if hasattr(self, widget.objectName()):
-                getattr(self, widget.objectName()).setEnabled(enabled)
+        """Активация/деактивация таблиц замера момента кручения по чекбоксу"""
+        # stateChanged может передавать int или Qt.CheckState — обрабатываем оба варианта
+        if isinstance(state, Qt.CheckState):
+            enabled = (state == Qt.CheckState.Checked)
+        else:
+            enabled = (int(state) == 2)  # 2 = Qt.CheckState.Checked
+
+        # В режиме просмотра кнопки всегда неактивны
+        if getattr(self, 'mode', None) == "view":
+            return
+
+        for name in ['tableWidgetTorqueInput', 'tableWidgetTorqueOutput',
+                     'btnAddRowInput', 'btnRemoveRowInput',
+                     'btnAddRowOutput', 'btnRemoveRowOutput']:
+            w = getattr(self, name, None)
+            if w:
+                w.setEnabled(enabled)
 
     def add_table_row(self, table):
         """Добавляет новую пустую строку в указанную таблицу"""

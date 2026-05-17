@@ -1573,7 +1573,7 @@
         </widget>
        </item>
        <item>
-        <layout class="QHBoxLayout" name="horizontalLayout_4" stretch="0,1">
+        <layout class="QHBoxLayout" name="horizontalLayout_4" stretch="0,0,1">
          <item>
           <spacer name="horizontalSpacer_13">
            <property name="orientation">
@@ -1588,15 +1588,28 @@
           </spacer>
          </item>
          <item>
+          <widget class="QPushButton" name="btnGenerateReport_word">
+           <property name="minimumSize">
+            <size>
+             <width>250</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Сгенерировать отчёт в Word</string>
+           </property>
+          </widget>
+         </item>
+         <item>
           <widget class="QPushButton" name="btnGenerateReport">
            <property name="maximumSize">
             <size>
-             <width>450</width>
+             <width>250</width>
              <height>16777215</height>
             </size>
            </property>
            <property name="text">
-            <string>Сгенерировать отчёт</string>
+            <string>Сгенерировать отчёт в PDF</string>
            </property>
            <property name="default">
             <bool>true</bool>
