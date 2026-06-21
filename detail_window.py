@@ -9,16 +9,9 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QPixmap, QIcon, QDesktopServices
 from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QUrl
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
-from PySide6.QtCore import Signal
 from ui.detail_window_ui import Ui_DetailWindow
-from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib import colors
-from reportlab.lib.units import mm
-from typing import Optional
-from report_data import DataCollector
 from report import generate_pdf
+from report_data import DataCollector
 from Styles import AppStyle
 
 
@@ -89,11 +82,16 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         # Подключение кнопок и чекбокса на вкладке "Оснастка и др."
         # ────────────────────────────────────────────────
         
-        # Раздел 1: Подключаем кнопки "Добавить" и "Удалить" на вкладке "Связь"
-        if hasattr(self, 'btnAddLink'):
-            self.btnAddLink.clicked.connect(self.on_add_link_clicked)
-        if hasattr(self, 'btnRemoveLink'):
-            self.btnRemoveLink.clicked.connect(self.on_remove_link_clicked)
+        # FIX v5: Раздел "Связанные испытания" теперь управляется ТОЛЬКО из карты испытаний.
+        # Кнопки "Добавить" и "Удалить" убраны — таблица read-only.
+        # if hasattr(self, 'btnAddLink'):
+        #     self.btnAddLink.clicked.connect(self.on_add_link_clicked)
+        # if hasattr(self, 'btnRemoveLink'):
+        #     self.btnRemoveLink.clicked.connect(self.on_remove_link_clicked)
+        
+        # Кнопка "Карта испытаний"
+        if hasattr(self, 'btnTestMap'):
+            self.btnTestMap.clicked.connect(self.on_test_map_clicked)
         
         # Подключаем двойной клик по связи в окне связанных экспериментов — открывает выбранный эксперимент
         if hasattr(self, 'listWidgetLinks'):
@@ -291,13 +289,13 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self._load_users_to_combobox(self.comboBoxIssuedBy)
         self._load_users_to_combobox(self.comboBoxConductedBy)
 
-        # Окно всегда поднимается впереди остальных при клике на него мышкой
-        self.setWindowFlags(Qt.WindowType.Dialog)
-
-        # Окно с кнопкой разворачивания на весь экран
-        self.setWindowFlags(Qt.WindowType.Dialog |
-                            Qt.WindowType.WindowMaximizeButtonHint |
-                            Qt.WindowType.WindowCloseButtonHint)
+        # FIX #4: окно испытания открывается поверх карты испытаний.
+        # Window flags устанавливаются один раз — дублирующий вызов убран.
+        self.setWindowFlags(
+            Qt.WindowType.Dialog |
+            Qt.WindowType.WindowMaximizeButtonHint |
+            Qt.WindowType.WindowCloseButtonHint
+        )
 
         self.installEventFilter(self)
 
@@ -742,6 +740,11 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         return any(checks)
 
     def eventFilter(self, obj, event):
+        # FIX #4: при любом нажатии мыши на окно — поднимаем его поверх карты
+        if obj is self and event.type() in (
+                QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
+            self.raise_()
+            self.activateWindow()
         return super().eventFilter(obj, event)
     
     def on_add_link_clicked(self):
@@ -862,6 +865,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 self.load_links()  # Перезагружаем список
             select_dialog.accept()
 
+    # FIX v5: DEPRECATED — управление связями теперь только через карту испытаний
     def on_remove_link_clicked(self):
         if hasattr(self, 'listWidgetLinks'):
             current_item = self.listWidgetLinks.currentItem()
@@ -897,6 +901,57 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         if linked_id:
             # Открываем как при редактировании (можно сделать "view" если хочешь только просмотр)
             self._parent.edit_test_by_id(linked_id)  # Нужно добавить этот метод в MainWindow
+
+    def _refresh_linked_tests(self):
+        """FIX v5: Обновляет таблицу 'Связанные испытания' из БД.
+        Вызывается после закрытия карты испытаний."""
+        if not hasattr(self, 'listWidgetLinks') or self.test_id is None:
+            return
+        self.listWidgetLinks.clear()
+        db = self._parent.db if self._parent else None  # type: ignore[attr-defined]
+        if not db:
+            return
+        # Получаем ID группы текущего испытания
+        group_id = db.get_group_id_for_test(self.test_id)
+        if not group_id:
+            return
+        # Загружаем всех членов группы
+        member_ids = db.get_group_members(group_id)
+        all_tests = db.get_all_tests_for_map()
+        tests_map = {t[0]: t for t in all_tests}
+        for member_id in member_ids:
+            if member_id == self.test_id:
+                continue  # Не показываем саму себя в списке
+            t = tests_map.get(member_id)
+            if t:
+                item = QListWidgetItem(f"№ {t[1]}  DN{t[2]} PN{t[3]}\n{t[4]}")
+                item.setData(Qt.ItemDataRole.UserRole, int(member_id))
+                self.listWidgetLinks.addItem(item)
+
+    def on_test_map_clicked(self):
+        """Открывает карту испытаний, центрированную на текущем испытании.
+        
+        v5: Карта теперь используется для управления всеми связями и членством в группе.
+        Таблица "Связанные испытания" остаётся read-only и просто отражает состояние группы.
+        """
+        from test_map_window import TestMapWindow
+        dlg = TestMapWindow(parent=self._parent, focus_id=self.test_id)
+        # Сохраняем ссылку, чтобы окно не было удалено сборщиком мусора
+        if not hasattr(self, '_map_windows'):
+            self._map_windows = []
+        self._map_windows.append(dlg)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        
+        def on_map_closed():
+            # Удаляем из списка и обновляем таблицу
+            if dlg in self._map_windows:
+                self._map_windows.remove(dlg)
+            self._refresh_linked_tests()
+        
+        dlg.destroyed.connect(on_map_closed)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
     
     def on_add_equipment_clicked(self):
         """Открывает справочник оснастки (EquipmentCatalogDialog) для выбора позиций"""

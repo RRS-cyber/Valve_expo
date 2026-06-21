@@ -1,6 +1,7 @@
 from PySide6.QtSql import QSqlDatabase, QSqlQuery
 from typing import List, Tuple, Optional
 import bcrypt  # Для хэшей
+import json
 
 class Database:
     def __init__(self, db_name: str = "valve_expo.db"):
@@ -69,6 +70,23 @@ class Database:
                 PRIMARY KEY (test_id1, test_id2),
                 FOREIGN KEY (test_id1) REFERENCES tests(id) ON DELETE CASCADE,
                 FOREIGN KEY (test_id2) REFERENCES tests(id) ON DELETE CASCADE
+            )
+        ''')
+        # Новые таблицы для группировки испытаний
+        query.exec('''
+            CREATE TABLE IF NOT EXISTS test_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        query.exec('''
+            CREATE TABLE IF NOT EXISTS test_group_members (
+                group_id INTEGER NOT NULL,
+                test_id INTEGER NOT NULL,
+                PRIMARY KEY (group_id, test_id),
+                FOREIGN KEY (group_id) REFERENCES test_groups(id) ON DELETE CASCADE,
+                FOREIGN KEY (test_id) REFERENCES tests(id) ON DELETE CASCADE
             )
         ''')
         query.exec('CREATE INDEX IF NOT EXISTS idx_date_start ON tests(date_start)')
@@ -289,6 +307,139 @@ class Database:
                 query.value(0), query.value(1), query.value(2), query.value(3), query.value(4)
             ))
         return result
+
+
+    def get_all_tests_for_map(self):
+        """Все испытания для карты: (id, num, dn, pn, name, status, construction_text, date_end)"""
+        query = QSqlQuery(self.db)
+        query.exec(
+            "SELECT id, test_number, dn, pn, test_name, status, construction_text, date_end "
+            "FROM tests ORDER BY id"
+        )
+        results = []
+        while query.next():
+            results.append((
+                query.value(0), query.value(1), query.value(2),
+                query.value(3), query.value(4), query.value(5),
+                query.value(6), query.value(7),
+            ))
+        return results
+
+    def get_all_links(self):
+        """Все связи: [(id1, id2)]"""
+        query = QSqlQuery(self.db)
+        query.exec("SELECT test_id1, test_id2 FROM test_links")
+        results = []
+        while query.next():
+            results.append((query.value(0), query.value(1)))
+        return results
+
+    def get_map_layout(self):
+        """Загружает сохранённые позиции узлов карты из таблицы settings."""
+        query = QSqlQuery(self.db)
+        query.prepare("SELECT value FROM settings WHERE key = 'map_layout'")
+        query.exec()
+        if query.next():
+            try:
+                return json.loads(query.value(0))
+            except Exception:
+                return {}
+        return {}
+
+    def save_map_layout(self, layout: dict):
+        """Сохраняет позиции узлов карты в таблицу settings."""
+        # Создаём таблицу settings если нет
+        QSqlQuery(self.db).exec(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+        )
+        query = QSqlQuery(self.db)
+        query.prepare(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('map_layout', :v)"
+        )
+        query.bindValue(":v", json.dumps(layout))
+        query.exec()
+
+    # ──────────────────────────────────────────────────────────────────────
+    # Методы для работы с группами испытаний
+    # ──────────────────────────────────────────────────────────────────────
+
+    def get_or_create_group(self, group_name: Optional[str] = None) -> int:
+        """Создаёт новую группу (или возвращает ID существующей по имени).
+        Если group_name не задано, генерируется автоматическое имя."""
+        query = QSqlQuery(self.db)
+        if group_name:
+            # Проверяем, существует ли уже такая группа
+            query.prepare("SELECT id FROM test_groups WHERE name = ?")
+            query.bindValue(0, group_name)
+            if query.exec() and query.next():
+                return query.value(0)
+        # Создаём новую группу с автогенерированным именем
+        import time
+        auto_name = f"Group-{int(time.time() * 1000) % 1000000}"
+        query.prepare("INSERT INTO test_groups (name) VALUES (?)")
+        query.bindValue(0, group_name if group_name else auto_name)
+        query.exec()
+        return query.lastInsertId()
+
+    def get_group_id_for_test(self, test_id: int) -> Optional[int]:
+        """Возвращает ID группы, к которой принадлежит испытание (или None)."""
+        query = QSqlQuery(self.db)
+        query.prepare("SELECT group_id FROM test_group_members WHERE test_id = ?")
+        query.bindValue(0, test_id)
+        if query.exec() and query.next():
+            return query.value(0)
+        return None
+
+    def add_test_to_group(self, test_id: int, group_id: int) -> bool:
+        """Добавляет испытание в группу."""
+        query = QSqlQuery(self.db)
+        query.prepare(
+            "INSERT OR IGNORE INTO test_group_members (group_id, test_id) VALUES (?, ?)"
+        )
+        query.bindValue(0, group_id)
+        query.bindValue(1, test_id)
+        return query.exec()
+
+    def remove_test_from_group(self, test_id: int) -> bool:
+        """Удаляет испытание из его группы."""
+        query = QSqlQuery(self.db)
+        query.prepare("DELETE FROM test_group_members WHERE test_id = ?")
+        query.bindValue(0, test_id)
+        return query.exec()
+
+    def get_group_members(self, group_id: int) -> List[int]:
+        """Возвращает список ID всех испытаний в группе."""
+        query = QSqlQuery(self.db)
+        query.prepare("SELECT test_id FROM test_group_members WHERE group_id = ?")
+        query.bindValue(0, group_id)
+        result = []
+        if query.exec():
+            while query.next():
+                result.append(query.value(0))
+        return result
+
+    def merge_groups(self, group_id_from: int, group_id_to: int) -> bool:
+        """Переносит все члены group_id_from в group_id_to и удаляет group_id_from."""
+        query = QSqlQuery(self.db)
+        # Переносим всех членов
+        query.prepare(
+            "UPDATE test_group_members SET group_id = ? WHERE group_id = ?"
+        )
+        query.bindValue(0, group_id_to)
+        query.bindValue(1, group_id_from)
+        if not query.exec():
+            return False
+        # Удаляем пустую группу
+        query.prepare("DELETE FROM test_groups WHERE id = ?")
+        query.bindValue(0, group_id_from)
+        return query.exec()
+
+    def delete_group(self, group_id: int) -> bool:
+        """Удаляет группу (автоматически удалит все test_group_members через CASCADE)."""
+        query = QSqlQuery(self.db)
+        query.prepare("DELETE FROM test_groups WHERE id = ?")
+        query.bindValue(0, group_id)
+        return query.exec()
 
     def __del__(self):
         self.db.close()

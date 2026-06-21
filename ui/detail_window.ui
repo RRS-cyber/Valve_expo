@@ -6,7 +6,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>1000</width>
+    <width>1139</width>
     <height>796</height>
    </rect>
   </property>
@@ -936,6 +936,13 @@
                 </property>
                 <property name="text">
                  <string>Удалить</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnTestMap">
+                <property name="text">
+                 <string>Карта испытаний</string>
                 </property>
                </widget>
               </item>

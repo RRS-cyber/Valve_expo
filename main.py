@@ -6,6 +6,7 @@ from PySide6.QtCore import QDate, QDateTime, Qt, QModelIndex, QEvent, QRect
 from PySide6.QtGui import QPixmap, QIcon, QAction, QColor, QPen
 from PySide6.QtSql import QSqlQueryModel, QSqlQuery
 import os
+import sys
 import json
 from ui.main_window_ui import Ui_MainWindow
 from detail_window import DetailWindow
@@ -18,6 +19,7 @@ from equipment_catalog_dialog import EquipmentCatalogDialog
 import bcrypt  # Для хэшей
 import pandas as pd
 from datetime import datetime
+from analytics_window import AnalyticsWindow
 
 class CenterDelegate(QStyledItemDelegate):  # Делегат для центрирования текста в ячейках таблицы
     def initStyleOption(self, option, index):
@@ -107,7 +109,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.btnAdd.setEnabled(False)
             self.btnEdit.setEnabled(False)
             self.btnDelete.setEnabled(False)
-            self.tableView.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers.NoEditTriggers)
+            self.tableView.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             self.btnManageUsers.setVisible(False)
 
         elif role == 'user': # --- User: может всё по испытаниям, НО НЕ удалять записи и НЕ управлять пользователями ---
@@ -254,6 +256,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             "Используйте * для сужения: кран*давление*2025"
         )
         self.lineEditSearch.setPlaceholderText(" Поиск по номеру, названию, DN, PN...  (используйте * для сужения: кран*давление)")
+
+        self.btnAnalytics.clicked.connect(self.open_analytics)
 
     
     # ─────────────────────────────────────────────────────────────
@@ -450,66 +454,62 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.load_page_reset()
         self.refresh_chip_panel()
 
-    def migrate_test_numbers(self): # Миграция номеров тестов (если нужно)
-        tests = self.db.get_all_tests()  # Получение всех записей
-        for row in tests:
-            test_id = row[0]  # ID записи
-            date_start = row[9]  # Дата начала
-            if date_start:
-                year = date_start[:4]  # Год
-                seq_num = self.get_seq_num_for_record(test_id, year)  # Порядковый номер
-                new_test_number = self.generate_formatted_number(date_start, seq_num)  # Новый номер
-                query = QSqlQuery(self.db.db)  # Запрос обновления
-                query.prepare("UPDATE tests SET test_number = ? WHERE id = ?")
-                query.bindValue(0, new_test_number)
-                query.bindValue(1, test_id)
-                if not query.exec():
-                    print(f"Error updating test_number for id {test_id}: {query.lastError().text()}")
-    
     def open_users_window(self):
         """Открывает окно управления пользователями (только для админа)"""
         users_win = UsersWindow(self.db, self)
         users_win.exec()
 
     def generate_formatted_number(self, date_start: str, seq_num: int) -> str:
-        
-        """ Формирует номер вида 25-001 из даты начала и порядкового номера """
-        
+        """Формирует номер вида 25-001 из даты начала и порядкового номера."""
         if not date_start or len(date_start) < 4:
             return "??-???"
-        
-        year = date_start[:4]
-        short_year = year[2:4]  # 2025 → 25
-        return f"{short_year}-{seq_num:03d}"  # :03d → 001, 002, ..., 045
+        short_year = date_start[2:4]   # "2025" → "25"
+        return f"{short_year}-{seq_num:03d}"
 
     def get_seq_num_for_record(self, test_id: Optional[int], year: str) -> int:
-        
         """
-        Возвращает следующий порядковый номер для указанного года.
-        Если test_id передан — значит, редактируем существующую запись,
-        и нужно посчитать её "старое" место в последовательности.
-        """
+        Возвращает СЛЕДУЮЩИЙ СВОБОДНЫЙ порядковый номер для указанного года.
 
+        Алгоритм: берём MAX существующего номера среди записей этого года
+        (исключая саму редактируемую запись) и возвращаем MAX + 1.
+        Это надёжнее COUNT(*), т.к. не ломается при удалении записей из середины
+        и при параллельном открытии нескольких окон редактирования.
+        """
         if not year or len(year) < 4:
             return 1
 
-        short_year = year[2:4]  # "2025" → "25"
+        short_year = year[2:4]   # "2025" → "25"
+        prefix = f"{short_year}-%"
 
         query = QSqlQuery(self.db.db)
         query.prepare("""
-            SELECT COUNT(*) FROM tests 
-            WHERE substr(date_start, 1, 4) = ? 
-            AND id != ? 
-            AND date_start != ''
+            SELECT COALESCE(MAX(CAST(SUBSTR(test_number, 4) AS INTEGER)), 0)
+            FROM tests
+            WHERE test_number LIKE ?
+              AND id != ?
         """)
-        query.bindValue(0, year[:4])  # полный год: "2025"
+        query.bindValue(0, prefix)
         query.bindValue(1, test_id or 0)
-        
+
         if not query.exec() or not query.next():
             return 1
-        
-        count = query.value(0)
-        return count + 1
+
+        max_seq = query.value(0) or 0
+        return int(max_seq) + 1
+
+    def is_test_number_unique(self, test_number: str, exclude_id: Optional[int] = None) -> bool:
+        """Проверяет, что номер test_number не занят другой записью в БД."""
+        query = QSqlQuery(self.db.db)
+        query.prepare("""
+            SELECT COUNT(*) FROM tests
+            WHERE test_number = ?
+              AND id != ?
+        """)
+        query.bindValue(0, test_number)
+        query.bindValue(1, exclude_id or 0)
+        if query.exec() and query.next():
+            return query.value(0) == 0
+        return True
 
     def build_where(self):  # Построение WHERE-условия для фильтров и поиска
         conditions = []
@@ -582,29 +582,44 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # 2. Определяем колонку для сортировки
         sort_parts = []
+        # Колонки, требующие специальной сортировки:
+        #   DN (1), PN (2)  → CAST AS INTEGER (числа хранятся как TEXT)
+        #   №  (0)          → по году, потом по номеру
+        #   heat (5)        → по признаку, потом по температуре
+        #   date_start (7), date_end (8) → ISO YYYY-MM-DD, строчная = хронологическая; OK
+        # sort_map: индекс колонки → выражение для ORDER BY.
+        # Даты: явно пишем "tests.date_start" вместо "date_start",
+        # иначе SQLite возьмёт одноимённый алиас из SELECT (уже в формате dd.mm.yyyy)
+        # и отсортирует строчно по дню, а не хронологически.
         sort_map = {
-            0: "test_number",  # №
-            1: "dn",           # DN
-            2: "pn",           # PN
-            3: "test_type",    # Вид испытания
-            4: "resource",     # Ресурс
-            5: "heat",         # Нагрев (сортируем по heat, затем temp)
-            6: "test_name",    # Название
-            7: "date_start",   # Дата начала
-            8: "date_end",     # Дата окончания
-            9: "status",       # Статус
-            10: "id"           # ID (скрытая колонка)
+            0: "test_number",
+            1: "dn",
+            2: "pn",
+            3: "test_type",
+            4: "resource",
+            5: "heat",
+            6: "test_name",
+            7: "tests.date_start",   # ISO YYYY-MM-DD в таблице → хронологический порядок
+            8: "tests.date_end",     # ISO YYYY-MM-DD в таблице → хронологический порядок
+            9: "status",
+            10: "id"
         }
+        # Колонки с числовым значением в текстовом поле
+        NUMERIC_COLS = {1, 2}   # DN, PN
 
         # 3. Определяем порядок сортировки
         for col_idx in self.sort_columns:
             col_order = self._col_sort_orders.get(col_idx, Qt.SortOrder.AscendingOrder)
             order = "DESC" if col_order == Qt.SortOrder.DescendingOrder else "ASC"
-            if col_idx == 0:  # Колонка "№" — сортируем умно по году и номеру
+            if col_idx == 0:  # № — по году, потом по порядковому номеру
                 sort_parts.append(f"SUBSTR(test_number, 1, 2) {order}")
                 sort_parts.append(f"CAST(SUBSTR(test_number, 4) AS INTEGER) {order}")
             elif col_idx == 5:  # Нагрев
                 sort_parts.append(f"heat {order}, temp {order}")
+            elif col_idx in NUMERIC_COLS:
+                # DN и PN — числа в TEXT-поле, кастим для правильной сортировки
+                base_col = sort_map[col_idx]
+                sort_parts.append(f"CAST({base_col} AS INTEGER) {order}")
             else:
                 base_col = sort_map.get(col_idx, "id")
                 sort_parts.append(f"{base_col} {order}")
@@ -827,55 +842,87 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def save_dialog_data(self, dialog: DetailWindow):
         print("СИГНАЛ ПОЛУЧЕН! Начинаем сохранение...")
-        
+
         data = self.collect_all_data_from_dialog(dialog)
         if not data or len(data) < 29:
             print(f"ОШИБКА: неверное количество полей: {len(data) if data else 'None'}")
             return
 
-        # Дата начала — 7-й индекс в data (dn, pn, test_type, ..., date_start)
         date_start = data[7] if len(data) > 7 else ""
         year = date_start[:4] if date_start and len(date_start) >= 4 else ""
 
-        # Правильно считаем seq_num
-        seq_num = self.get_seq_num_for_record(dialog.test_id, year)
+        is_new_record       = not dialog.test_id   # True — новая запись
+        current_id: Optional[int] = None            # int для существующей записи, None для новой
 
-        # Генерируем номер
-        test_number = self.generate_formatted_number(date_start, seq_num)
+        # ── Определяем номер испытания ─────────────────────────────────────
+        if is_new_record:
+            # Новая запись: генерируем следующий свободный номер
+            seq_num     = self.get_seq_num_for_record(None, year)
+            test_number = self.generate_formatted_number(date_start, seq_num)
 
-        # Полный кортеж: test_number + 26 полей
+            # Защита от гонки: если номер уже занят — берём следующий
+            attempts = 0
+            while not self.is_test_number_unique(test_number) and attempts < 50:
+                seq_num    += 1
+                test_number = self.generate_formatted_number(date_start, seq_num)
+                attempts   += 1
+
+        else:
+            # Редактирование существующей записи.
+            # dialog.test_id здесь гарантированно не None (is_new_record = False).
+            # assert сужает тип до int и убирает предупреждение статического анализатора.
+            assert dialog.test_id is not None
+            current_id = dialog.test_id
+            row = self.db.get_test_by_id(current_id)
+            test_number = row[1] if row and row[1] else self.generate_formatted_number(
+                date_start, self.get_seq_num_for_record(current_id, year))
+
+            # Если дата изменилась и год стал другим — номер нужно обновить
+            if row and row[1]:
+                old_year_prefix = row[1][:2]     # "25" из "25-003"
+                new_year_prefix = year[2:4] if len(year) >= 4 else ""
+                if new_year_prefix and old_year_prefix != new_year_prefix:
+                    # Год сменился — выдаём новый номер в новом году
+                    seq_num     = self.get_seq_num_for_record(current_id, year)
+                    test_number = self.generate_formatted_number(date_start, seq_num)
+                    attempts    = 0
+                    while not self.is_test_number_unique(test_number, current_id) and attempts < 50:
+                        seq_num    += 1
+                        test_number = self.generate_formatted_number(date_start, seq_num)
+                        attempts   += 1
+
+        # Финальная проверка уникальности перед записью в БД
+        # current_id = None для новой записи, int — для существующей; оба варианта корректны
+        if not self.is_test_number_unique(test_number, current_id):
+            QMessageBox.critical(
+                self, "Конфликт номера",
+                f"Номер испытания {test_number} уже существует в базе данных.\n"
+                "Сохранение отменено. Попробуйте изменить дату начала или обратитесь к администратору."
+            )
+            return
+
         full_data = (test_number,) + data
 
         try:
-            if dialog.test_id:
-                # Редактирование
-                self.db.update_test(dialog.test_id, full_data)
-                print(f"Обновлена запись ID={dialog.test_id} → {test_number}")
-            else:
-                # Новая запись
+            if is_new_record:
                 test_id, _ = self.db.insert_test(full_data)
                 dialog.test_id = test_id
                 print(f"Создана запись ID={test_id} → {test_number}")
-
-            # Обязательно обновляем test_number в БД (на случай, если он изменился при редактировании года)
-            if dialog.test_id:
-                query = QSqlQuery(self.db.db)
-                query.prepare("UPDATE tests SET test_number = ? WHERE id = ?")
-                query.bindValue(0, test_number)
-                query.bindValue(1, dialog.test_id)
-                query.exec()
+            else:
+                # current_id гарантированно не None в этой ветке (см. assert выше, строка ~874).
+                assert current_id is not None, "current_id должна быть задана для существующей записи"
+                safe_id: int = current_id
+                self.db.update_test(safe_id, full_data)
+                print(f"Обновлена запись ID={safe_id} → {test_number}")
 
             self.go_to_last_page()
 
-            if hasattr(dialog, 'update_test_number_display'): # Обновляем отображение номера испытания
+            if hasattr(dialog, 'update_test_number_display'):
                 dialog.update_test_number_display(test_number)
 
         except Exception as e:
             print(f"ОШИБКА СОХРАНЕНИЯ: {e}")
             QMessageBox.critical(self, "Ошибка", f"Не удалось сохранить:\n{e}")
-            return
-
-        # dialog.accept()
 
     def add_test(self):  # Добавление новой записи
         dialog = DetailWindow(self, mode="edit")
@@ -1341,10 +1388,29 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         dialog.finished.connect(lambda result: self.on_detail_finished(dialog, result))
 
         dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
         self.detail_windows.append(dialog)
 
+    def view_test_by_id(self, test_id: int):
+        """Открывает тест по ID в режиме просмотра (из карты испытаний).
+        Окно открывается ПОВЕРХ карты испытаний."""
+        dialog = DetailWindow(self, mode="view")
+        dialog.test_id = test_id
+        self.load_data_to_dialog(test_id, dialog)
+        dialog.finished.connect(lambda result: self.safe_remove_dialog(dialog))
+        # FIX #4: показываем и принудительно поднимаем поверх всех окон
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self.detail_windows.append(dialog)
+        return dialog
+    
+    def open_analytics(self):
+        dialog = AnalyticsWindow(self, self.db)
+        dialog.exec()
+
 if __name__ == "__main__":
-    import sys
     app = QApplication(sys.argv)
 
     # === Запуск приложения ===
