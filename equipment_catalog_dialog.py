@@ -4,8 +4,8 @@ from PySide6.QtWidgets import (QDialog, QTableWidgetItem, QMessageBox, QHeaderVi
 from PySide6.QtCore import Qt, QSortFilterProxyModel, QRegularExpression
 from PySide6.QtGui import QIcon
 from PySide6.QtSql import QSqlQuery
-import pandas as pd
 from datetime import datetime
+# pandas — тяжёлый импорт, подключается лениво внутри метода экспорта в Excel
 
 
 
@@ -365,6 +365,7 @@ class EquipmentCatalogDialog(QDialog):
             return
 
         try:
+            import pandas as pd  # Тяжёлый импорт — только когда реально нужен экспорт
             # Собираем данные из таблицы
             data = []
             headers = ["Обозначение", "Наименование", "Код 1С", "Местоположение", "Количество"]

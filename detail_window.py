@@ -4,14 +4,14 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QTableWidgetItem, QListWidgetItem,
     QAbstractItemView, QPushButton, QLabel, QListWidget, QTableView, QVBoxLayout,
     QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass,
-    QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget
+    QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget, QButtonGroup
 )
 from PySide6.QtGui import QPixmap, QIcon, QDesktopServices
 from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QUrl
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
 from ui.detail_window_ui import Ui_DetailWindow
-from report import generate_pdf
-from report_data import DataCollector
+# report (reportlab) и report_data — тяжёлые/условные импорты, подключаются лениво
+# внутри generate_report(), чтобы не тормозить открытие окна детализации
 from Styles import AppStyle
 
 
@@ -62,6 +62,18 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         )
         
         AppStyle.apply_to_widget(self) # Подключение единого стиля программы
+
+        # Фон scrollArea_test совпадает с основным фоном приложения.
+        # Используем #id-селектор: в Qt он применяется ТОЛЬКО к виджету с этим именем,
+        # и не каскадирует к дочерним виджетам (GroupBox, Line, TextEdit и т.д.).
+        if hasattr(self, 'scrollArea_test'):
+            self.scrollArea_test.setStyleSheet(
+                f"QScrollArea#scrollArea_test {{ background-color: {AppStyle.BG_CARD}; border: none; }}"
+            )
+        if hasattr(self, 'scrollAreaWidgetContents_test'):
+            self.scrollAreaWidgetContents_test.setStyleSheet(
+                f"QWidget#scrollAreaWidgetContents_test {{ background-color: {AppStyle.BG_CARD}; }}"
+            )
 
         self._parent = parent  # Переименовано, чтобы избежать конфликта с QDialog.parent
         self.mode = mode
@@ -125,7 +137,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidgetSpec.setColumnCount(3)  # Устанавливаем количество колонок
             self.tableWidgetSpec.setHorizontalHeaderLabels(["Наименование", "Обозначение", "Код 1С"])
             self.tableWidgetSpec.horizontalHeader().resizeSection(0, 200)
-            self.tableWidgetSpec.horizontalHeader().resizeSection(1, 250)
+            self.tableWidgetSpec.horizontalHeader().resizeSection(1, 450)
             self.tableWidgetSpec.horizontalHeader().resizeSection(2, 120)
             self.tableWidgetSpec.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Растягиваем "Наименование" # type: ignore
             self._setup_table_selection(self.tableWidgetSpec)  # Делегат — выравнивание не теряется после загрузки
@@ -136,6 +148,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidget.setHorizontalHeaderLabels(["Pисп =", "Pисп ="])  # Заголовки столбцов
             self.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка столбцов равномерно
             self.setup_table_properties(self.tableWidget)  # Вызов настройки свойств
+            self.tableWidget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         if hasattr(self, 'tableWidget_2'): # Таблица в табе "Испытание" - "Промежуточный контроль"
             self.tableWidget_2.setColumnCount(2)  # Установка 2 столбцов
@@ -143,6 +156,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidget_2.setHorizontalHeaderLabels(["Pисп =", "Pисп ="])  # Заголовки столбцов
             self.tableWidget_2.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка столбцов равномерно
             self.setup_table_properties(self.tableWidget_2)  # Вызов настройки свойств
+            self.tableWidget_2.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         if hasattr(self, 'tableWidget_3'): # Таблица в табе "Испытание" - "Выходной контроль"
             self.tableWidget_3.setColumnCount(2)  # Установка 2 столбцов
@@ -150,16 +164,17 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             self.tableWidget_3.setHorizontalHeaderLabels(["Pисп =", "Pисп ="])  # Заголовки столбцов
             self.tableWidget_3.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка столбцов равномерно
             self.setup_table_properties(self.tableWidget_3)  # Вызов настройки свойств
+            self.tableWidget_3.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         
         if hasattr(self, 'tableWidget_4'): # Таблица в табе "Испытание" - "Циклы"
             self.tableWidget_4.setRowCount(2)
             self.tableWidget_4.setColumnCount(4)
-            self.tableWidget_4.setHorizontalHeaderLabels(["В левый патрубок\n(Прямой левый)", "В левый + корпус\n(Реверс правый)", "В правый патрубок\n(Прямой правый", "В правый + корпус\n(Реверс левый)"])
-            self.tableWidget_4.setVerticalHeaderLabels(["Перепад давления (при ресурсе)","Количество циклов"])
+            self.tableWidget_4.setHorizontalHeaderLabels(["Прямой левый", "Реверс левый", "Прямой правый", "Реверс правый"])
+            self.tableWidget_4.setVerticalHeaderLabels(["Перепад давления","Количество циклов"])
             self.tableWidget_4.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка столбцов равномерно
-            self.tableWidget_4.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка строк равномерно
-            self.tableWidget_4.horizontalHeader().setFixedHeight(60)
-            self.tableWidget_4.verticalHeader().setFixedWidth(260)
+            self.tableWidget_4.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)  # Высота строк по содержимому — как у остальных таблиц
+            self.tableWidget_4.horizontalHeader().setFixedHeight(40)
+            self.tableWidget_4.verticalHeader().setFixedWidth(200)  # Ширина достаточная для "Перепад давления (при ресурсе)"
             self._setup_table_selection(self.tableWidget_4)  # Делегат — выравнивание не теряется после загрузки
             
             row_count = self.tableWidget_4.rowCount()  # Кол-во строк
@@ -180,7 +195,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)     # Местоположение
             header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)     # Количество
             
-            header.resizeSection(0, 140)   # Обозначение
+            header.resizeSection(0, 150)   # Обозначение
             header.resizeSection(2, 120)   # Код 1С
             header.resizeSection(3, 150)   # Местоположение
             header.resizeSection(4, 90)    # Количество
@@ -192,7 +207,21 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 item = self.tableWidgetEquipment.item(r, 1)
                 if item:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        
+            # Комфортный минимальный размер таблицы оснастки: раздел "Тип управления"
+            # находится рядом (отдельным блоком), поэтому таблице задаём разумный минимум.
+            self.tableWidgetEquipment.setMinimumWidth(560)
+            self.tableWidgetEquipment.setMinimumHeight(200)
+
+        # Раздел "Тип управления" (создан в detail_window.ui, отдельным блоком рядом с оснасткой).
+        # Радиокнопки внутри groupBoxControlType взаимоисключающие автоматически.
+        if hasattr(self, 'radioHandle'):
+            for rb in (self.radioHandle, self.radioGearbox,
+                       self.radioElectric, self.radioPneumatic):
+                rb.toggled.connect(self._update_control_type_fields)
+            # Начальное состояние — тип не выбран, зависимые поля отключены,
+            # в полях серым цветом показывается placeholder "Информации нет".
+            self._update_control_type_fields()
+
          # Таблицы "Испытание на функционирование" — входной и выходной контроль момента
         if hasattr(self, 'tableWidgetTorqueInput'):
             t = self.tableWidgetTorqueInput
@@ -225,6 +254,17 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             t.setWordWrap(True)
             self._setup_table_selection(t)
 
+        # Подключение статусных меток к радиокнопкам герметичности (все три блока)
+        for _suffix in ('input', 'intermediate', 'output'):
+            self._setup_seal_status(_suffix)
+        self._setup_resource_status()
+
+        # Выпадающие списки "Узел отказа" и "На каком цикле" с добавлением вариантов
+        self._setup_failure_combos()
+
+        # Комбобоксы "Узел дефекта" / "Категория дефекта" (2 пары, вкладка Результат)
+        self._setup_defect_combos()
+
         # Настройка в зависимости от режима
         if mode == "view":
             self._mode_label = "Режим просмотра"
@@ -249,6 +289,14 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self.btnOK.clicked.connect(self.on_accept_clicked)
         # НЕ подключаем self.btnOK.clicked.connect(self.accept) — это вызывало двойное сохранение
         self.btnCancel.clicked.connect(self.on_cancel_clicked_with_confirm)
+
+        # Отключаем autoDefault: QDialog по умолчанию перехватывает Enter и кликает
+        # кнопку-по-умолчанию — это закрывало окно при нажатии Enter в любом поле.
+        self.btnOK.setDefault(False)
+        self.btnOK.setAutoDefault(False)
+        if hasattr(self, 'btnCancel'):
+            self.btnCancel.setDefault(False)
+            self.btnCancel.setAutoDefault(False)
 
         self.spinBoxTemp.setEnabled(self.checkBoxHeat.isChecked())
         self.checkBoxHeat.stateChanged.connect(self.toggle_temp_field)
@@ -334,11 +382,11 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         list_widget.setMovement(QListWidget.Movement.Static)
         list_widget.setWordWrap(True)
         list_widget.setSpacing(4)
-        list_widget.setStyleSheet("""
-            QListWidget { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px; }
-            QListWidget::item { border-radius: 4px; padding: 2px; }
-            QListWidget::item:selected { background: #dbeafe; border: 1px solid #3b82f6; }
-            QListWidget::item:hover { background: #eff6ff; }
+        list_widget.setStyleSheet(f"""
+            QListWidget {{ background: {AppStyle.INPUT_BG}; border: 1px solid {AppStyle.BORDER}; border-radius: 4px; }}
+            QListWidget::item {{ border-radius: 4px; padding: 2px; }}
+            QListWidget::item:selected {{ background: {AppStyle.SELECTION}; border: 1px solid {AppStyle.ACCENT_LIGHT}; }}
+            QListWidget::item:hover {{ background: {AppStyle.MENU_HOVER}; }}
         """)
         # Клик — превью справа
         list_widget.currentItemChanged.connect(
@@ -401,17 +449,63 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             if state != Qt.CheckState.Checked.value and hasattr(self, 'spinBoxTemp'):
                 self.spinBoxTemp.setValue(self.spinBoxTemp.minimum())
     
+    def showEvent(self, event):
+        """При показе окна перекрашиваем системный заголовок под текущую тему."""
+        super().showEvent(event)
+        if not getattr(self, '_titlebar_themed', False):
+            AppStyle.apply_native_titlebar(self)
+            self._titlebar_themed = True
+
     def toggle_resource_input(self, checked):    # Включает/отключает ввод ресурса в зависимости от галочки в spinboxResource
         self.lineEditResource.setEnabled(checked)
+
+    # ────────────────────────────────────────────────
+    # Раздел "Тип управления" (вкладка "Оснастка и др.")
+    # Виджеты создаются в detail_window.ui; здесь — только логика активации полей.
+    # ────────────────────────────────────────────────
+    def _update_control_type_fields(self, *args):
+        """Включает/выключает зависимые поля раздела «Тип управления»
+        в зависимости от выбранного типа управления:
+        - «Модель» — для редуктора, электро- и пневмопривода;
+        - «Усилие при перестановке» и «Усилие для момента срыва» — только для редуктора;
+        - «Время открытия» и «Время закрытия затвора» — для редуктора, электро- и пневмопривода."""
+        if not hasattr(self, 'radioGearbox'):
+            return
+        is_gearbox   = self.radioGearbox.isChecked()
+        is_electric  = self.radioElectric.isChecked()
+        is_pneumatic = self.radioPneumatic.isChecked()
+
+        # «Модель» — для редуктора, электро- и пневмопривода
+        model_enabled = is_gearbox or is_electric or is_pneumatic
+        # Усилия — только для редуктора
+        force_enabled = is_gearbox
+        # Время открытия/закрытия — для редуктора, электро- и пневмопривода
+        time_enabled  = is_gearbox or is_electric or is_pneumatic
+
+        for w in (self.labelControlModel, self.lineEditControlModel):
+            w.setEnabled(model_enabled)
+        for w in (self.labelForceMove, self.lineEditForceMove,
+                  self.labelForceBreak, self.lineEditForceBreak):
+            w.setEnabled(force_enabled)
+        for w in (self.labelOpenTime, self.lineEditOpenTime,
+                  self.labelCloseTime, self.lineEditCloseTime):
+            w.setEnabled(time_enabled)
 
     def _set_read_only(self):
         """Переводит все поля и кнопки в режим только для чтения (view mode)"""
 
         # Поля ввода — только чтение
         for name in ['lineEditDN', 'lineEditPN', 'lineEditTestName', 'lineEditModifiedBy',
-                     'lineEditResource']:
+                     'lineEditResource',
+                     'lineEditControlModel', 'lineEditForceMove',
+                     'lineEditForceBreak', 'lineEditOpenTime', 'lineEditCloseTime']:
             w = getattr(self, name, None)
             if w: w.setReadOnly(True)
+
+        # Тип управления — запретить смену типа (поля остаются read-only, но читаемыми)
+        for name in ['radioHandle', 'radioGearbox', 'radioElectric', 'radioPneumatic']:
+            w = getattr(self, name, None)
+            if w: w.setEnabled(False)
 
         # Текстовые поля — только чтение
         for name in ['textEditGoal', 'textEditConstruction', 'textEditTasks',
@@ -422,9 +516,12 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         # Виджеты — отключить
         for name in ['comboBoxTestType', 'comboBoxTestMethodology', 'comboBoxStatus',
                      'comboBoxIssuedBy', 'comboBoxConductedBy',
+                     'comboBoxDefectNode_1', 'comboBoxDefectCategory_1',
+                     'comboBoxDefectNode_2', 'comboBoxDefectCategory_2',
                      'checkBoxResource', 'checkBoxHeat', 'spinBoxTemp',
                      'dateEditStart', 'dateEditEnd', 'dateEditLastModified',
-                     'checkBoxTorqueTest']:
+                     'checkBoxTorqueTest',
+                     'comboBoxFailureNode', 'lineEditFailureCycle']:
             w = getattr(self, name, None)
             if w: w.setEnabled(False)
 
@@ -434,6 +531,22 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                      'tableWidgetTorqueInput', 'tableWidgetTorqueOutput']:
             w = getattr(self, name, None)
             if w: w.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+
+        # Радиокнопки герметичности и ресурса — запретить изменение
+        _radio_names = []
+        for _sfx in ('input', 'intermediate', 'output'):
+            _radio_names += [
+                f'radioButtonClosurePassed_{_sfx}', f'radioButtonClosureFailed_{_sfx}',
+                f'radioButtonClosureNotTested_{_sfx}',
+                f'radioButtonExternalPassed_{_sfx}', f'radioButtonExternalFailed_{_sfx}',
+                f'radioButtonExternalNotTested_{_sfx}',
+            ]
+        _radio_names += ['radioButtonResourcePassed', 'radioButtonResourceFailed',
+                         'radioButtonResourceNotTested']
+        for _name in _radio_names:
+            _w = getattr(self, _name, None)
+            if _w:
+                _w.setEnabled(False)
 
         # ВСЕ кнопки действий — отключить (включая btnOK и btnCancel в режиме view)
         for name in ['btnOK', 'btnCancel',
@@ -498,6 +611,301 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             _orig(event)
         table.focusOutEvent = _focus_out
 
+    def _setup_seal_status(self, suffix: str):
+        """Связывает статус-лейбл с результатами двух пар радиокнопок герметичности.
+
+        В Qt все QRadioButton внутри одного родительского виджета автоматически
+        конкурируют друг с другом. Чтобы группы «затвор» и «к внешней среде»
+        работали независимо, создаём явные QButtonGroup.
+        """
+        label_names = {
+            'input': 'labelInputStatus',
+            'intermediate': 'labelIntermediateStatus',
+            'output': 'labelOutputStatus',
+        }
+        label     = getattr(self, label_names.get(suffix, ''), None)
+        rb_cp     = getattr(self, f'radioButtonClosurePassed_{suffix}', None)
+        rb_cf     = getattr(self, f'radioButtonClosureFailed_{suffix}', None)
+        rb_cn     = getattr(self, f'radioButtonClosureNotTested_{suffix}', None)
+        rb_ep     = getattr(self, f'radioButtonExternalPassed_{suffix}', None)
+        rb_ef     = getattr(self, f'radioButtonExternalFailed_{suffix}', None)
+        rb_en     = getattr(self, f'radioButtonExternalNotTested_{suffix}', None)
+
+        if not all([label, rb_cp, rb_cf, rb_cn, rb_ep, rb_ef, rb_en]):
+            return
+
+        # assert сужает тип для статического анализатора (все переменные уже не None)
+        assert label and rb_cp and rb_cf and rb_cn and rb_ep and rb_ef and rb_en
+
+        # Разбиваем автогруппу Qt на две независимые эксклюзивные группы
+        bg_closure = QButtonGroup(self)
+        bg_closure.setExclusive(True)
+        bg_closure.addButton(rb_cp)
+        bg_closure.addButton(rb_cf)
+        bg_closure.addButton(rb_cn)
+
+        bg_external = QButtonGroup(self)
+        bg_external.setExclusive(True)
+        bg_external.addButton(rb_ep)
+        bg_external.addButton(rb_ef)
+        bg_external.addButton(rb_en)
+
+        # По умолчанию — «Не проводилось»
+        rb_cn.setChecked(True)
+        rb_en.setChecked(True)
+
+        def _update():
+            closure = ('failed' if rb_cf.isChecked() else
+                       'passed' if rb_cp.isChecked() else 'not_tested')
+            external = ('failed' if rb_ef.isChecked() else
+                        'passed' if rb_ep.isChecked() else 'not_tested')
+
+            # Приоритет: «Не пройдено» > «Пройдено» > «Не проводилось»
+            if closure == 'failed' or external == 'failed':
+                label.setText('Не пройдено')
+                label.setStyleSheet(
+                    'color: #c62828; font-weight: bold;'
+                    ' border: 2px solid #c62828; border-radius: 4px; padding: 2px 6px;'
+                )
+            elif closure == 'passed' or external == 'passed':
+                label.setText('Пройдено')
+                label.setStyleSheet(
+                    'color: #2e7d32; font-weight: bold;'
+                    ' border: 2px solid #2e7d32; border-radius: 4px; padding: 2px 6px;'
+                )
+            else:
+                label.setText('Не проводилось')
+                label.setStyleSheet(
+                    'color: gray;'
+                    ' border: 2px dashed gray; border-radius: 4px; padding: 2px 6px;'
+                )
+
+        for rb in (rb_cp, rb_cf, rb_cn, rb_ep, rb_ef, rb_en):
+            rb.toggled.connect(_update)
+
+        # Сохраняем группы — иначе GC их уничтожит и эксклюзивность сломается
+        if not hasattr(self, '_seal_button_groups'):
+            self._seal_button_groups: list = []
+        self._seal_button_groups.extend([bg_closure, bg_external])
+
+        _update()  # начальное состояние
+
+    def _setup_resource_status(self):
+        """Связывает labelResourceStatus с одной группой из 3 радиокнопок ресурса."""
+        label       = getattr(self, 'labelResourceStatus', None)
+        rb_passed   = getattr(self, 'radioButtonResourcePassed', None)
+        rb_failed   = getattr(self, 'radioButtonResourceFailed', None)
+        rb_not      = getattr(self, 'radioButtonResourceNotTested', None)
+
+        if not all([label, rb_passed, rb_failed, rb_not]):
+            return
+        assert label and rb_passed and rb_failed and rb_not
+
+        bg = QButtonGroup(self)
+        bg.setExclusive(True)
+        bg.addButton(rb_passed)
+        bg.addButton(rb_failed)
+        bg.addButton(rb_not)
+
+        rb_not.setChecked(True)
+
+        def _update():
+            if rb_failed.isChecked():
+                label.setText('Не пройдено')
+                label.setStyleSheet(
+                    'color: #c62828; font-weight: bold;'
+                    ' border: 2px solid #c62828; border-radius: 4px; padding: 2px 6px;'
+                )
+            elif rb_passed.isChecked():
+                label.setText('Пройдено')
+                label.setStyleSheet(
+                    'color: #2e7d32; font-weight: bold;'
+                    ' border: 2px solid #2e7d32; border-radius: 4px; padding: 2px 6px;'
+                )
+            else:
+                label.setText('Не проводилось')
+                label.setStyleSheet(
+                    'color: gray;'
+                    ' border: 2px dashed gray; border-radius: 4px; padding: 2px 6px;'
+                )
+
+        for rb in (rb_passed, rb_failed, rb_not):
+            rb.toggled.connect(_update)
+
+        if not hasattr(self, '_seal_button_groups'):
+            self._seal_button_groups: list = []
+        self._seal_button_groups.append(bg)
+
+        _update()
+
+    def _setup_failure_combos(self):
+        """Загружает варианты справочника 'Узел отказа' из БД и позволяет добавлять новые.
+
+        Enter не закрывает окно: btnOK.setAutoDefault(False) установлен в __init__.
+        lineEditFailureCycle — QLineEdit только для целых чисел (QIntValidator).
+        """
+        from PySide6.QtGui import QIntValidator
+
+        db = getattr(self._parent, 'db', None) if self._parent else None
+
+        # --- Целочисленный валидатор на lineEditFailureCycle ---
+        le_cycle = getattr(self, 'lineEditFailureCycle', None)
+        if le_cycle is not None:
+            le_cycle.setValidator(QIntValidator(0, 999_999, self))
+
+        # --- comboBoxFailureNode: загрузка вариантов из БД ---
+        combo = getattr(self, 'comboBoxFailureNode', None)
+        if combo is None:
+            return
+
+        combo.clear()
+        combo.addItem('')  # пустой первый элемент
+        if db:
+            for val in db.get_combobox_options('failure_node'):
+                combo.addItem(val)
+
+        # --- подключаем Enter в поле ввода комбобокса к добавлению нового варианта ---
+        line_edit = combo.lineEdit()
+        if line_edit is not None:
+            line_edit.returnPressed.connect(self._add_failure_node_item)
+
+    def _add_failure_node_item(self):
+        """Добавляет текущий текст comboBoxFailureNode в список, если его там ещё нет."""
+        combo = getattr(self, 'comboBoxFailureNode', None)
+        if combo is None:
+            return
+        line_edit = combo.lineEdit()
+        if line_edit is None:
+            return
+        text = line_edit.text().strip()
+        if not text:
+            return
+
+        existing_lower = [combo.itemText(i).lower() for i in range(combo.count())]
+        if text.lower() in existing_lower:
+            # Уже есть — синхронизируем индекс (на случай разного регистра)
+            for i in range(combo.count()):
+                if combo.itemText(i).lower() == text.lower():
+                    combo.setCurrentIndex(i)
+                    break
+            return
+
+        # Новый вариант — сохраняем в БД и добавляем в список
+        db = getattr(self._parent, 'db', None) if self._parent else None
+        if db:
+            db.add_combobox_option('failure_node', text)
+        combo.addItem(text)
+        combo.setCurrentText(text)
+
+    # ------------------------------------------------------------------
+    # Дефектация: пары Node/Category (вкладка "Результат" → блок "Анализ")
+    # ------------------------------------------------------------------
+
+    def _setup_defect_combos(self):
+        """Настраивает 2 пары Node/Category для дефектов.
+
+        Поведение:
+        - comboBoxDefectNode_*   : узлы из БД; Enter добавляет новый узел
+        - comboBoxDefectCategory_*: категории только для выбранного узла; Enter добавляет
+        - Popup принудительно шире самого комбобокса (длинные тексты видны полностью)
+        """
+        db = getattr(self._parent, 'db', None) if self._parent else None
+
+        pairs: list[tuple] = [
+            (getattr(self, 'comboBoxDefectNode_1', None),
+             getattr(self, 'comboBoxDefectCategory_1', None)),
+            (getattr(self, 'comboBoxDefectNode_2', None),
+             getattr(self, 'comboBoxDefectCategory_2', None)),
+        ]
+
+        nodes: list[str] = db.get_defect_nodes() if db else []
+
+        for node_cb, cat_cb in pairs:
+            if node_cb is None or cat_cb is None:
+                continue
+
+            # --- Заполняем узлы ---
+            node_cb.clear()
+            node_cb.addItem('')
+            for n in nodes:
+                node_cb.addItem(n)
+
+            # --- Широкий popup: устанавливаем минимальную ширину представления ---
+            # view().parent() — это контейнер popup'а; setMinimumWidth на нём
+            # позволяет popup'у вылезать за пределы самого комбобокса.
+            for cb in (node_cb, cat_cb):
+                cb.view().setMinimumWidth(460)
+
+            # --- Зависимость: смена узла → перезагрузка категорий ---
+            def _make_cat_loader(ncb, ccb):
+                def _load_cats():
+                    node = ncb.currentText().strip()
+                    current_cat = ccb.currentText()
+                    ccb.clear()
+                    ccb.addItem('')
+                    if db and node:
+                        for cat in db.get_defect_categories(node):
+                            if cat:  # пропускаем запись-заглушку пустой категории
+                                ccb.addItem(cat)
+                    # восстанавливаем ранее выбранную категорию если она осталась в списке
+                    idx = ccb.findText(current_cat)
+                    if idx >= 0:
+                        ccb.setCurrentIndex(idx)
+                return _load_cats
+
+            loader = _make_cat_loader(node_cb, cat_cb)
+            node_cb.currentTextChanged.connect(lambda _, _f=loader: _f())
+            loader()  # начальное заполнение
+
+            # --- Enter в Node: добавить новый узел ---
+            def _make_node_adder(ncb, ccb):
+                def _add_node():
+                    le = ncb.lineEdit()
+                    if le is None:
+                        return
+                    text = le.text().strip()
+                    if not text:
+                        return
+                    # Уже есть?
+                    if ncb.findText(text) >= 0:
+                        ncb.setCurrentText(text)
+                        return
+                    if db:
+                        db.add_defect_node(text)
+                    ncb.addItem(text)
+                    ncb.setCurrentText(text)
+                    # Категорий у нового узла пока нет
+                    ccb.clear()
+                    ccb.addItem('')
+                return _add_node
+
+            node_le = node_cb.lineEdit()
+            if node_le is not None:
+                node_le.returnPressed.connect(_make_node_adder(node_cb, cat_cb))
+
+            # --- Enter в Category: добавить новую категорию к текущему узлу ---
+            def _make_cat_adder(ncb, ccb):
+                def _add_cat():
+                    le = ccb.lineEdit()
+                    if le is None:
+                        return
+                    text = le.text().strip()
+                    node = ncb.currentText().strip()
+                    if not text or not node:
+                        return
+                    if ccb.findText(text) >= 0:
+                        ccb.setCurrentText(text)
+                        return
+                    if db:
+                        db.add_defect_category(node, text)
+                    ccb.addItem(text)
+                    ccb.setCurrentText(text)
+                return _add_cat
+
+            cat_le = cat_cb.lineEdit()
+            if cat_le is not None:
+                cat_le.returnPressed.connect(_make_cat_adder(node_cb, cat_cb))
+
     def align_table_cells_center_1(self, tableWidget):
         """Совместимость — теперь использует делегат"""
         if tableWidget:
@@ -511,15 +919,25 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             tableWidget.setWordWrap(True)  # Включение переноса слов
             tableWidget.setTextElideMode(Qt.TextElideMode.ElideNone)  # Отключение усечения текста
             name_of_vertical_header = [
-                "В правый патрубок\n(Прямой правый)",
-                "В правый + корпус\n(Реверс левый)",
-                "В левый патрубок\n(Прямой левый)",
-                "В левый + корпус\n(Реверс правый)"
+                "Прямой левый",
+                "Реверс левый",
+                "Прямой правый",
+                "Реверс правый"
             ]
             for row in range(len(name_of_vertical_header)):  # Цикл по 4 заголовкам
                 item = QTableWidgetItem(name_of_vertical_header[row])  # Создание элемента заголовка
                 tableWidget.setVerticalHeaderItem(row + 1, item)  # Установка для строк 0-3
+            # Строка 0 — служебная: сюда вводится ДАВЛЕНИЕ ЗАМЕРА (Pисп) для каждого из
+            # двух столбцов (низкое/высокое), а не результат по направлению. Раньше строка
+            # была без подписи (показывался просто номер "1") — непонятно, что туда вводить.
+            tableWidget.setVerticalHeaderItem(0, QTableWidgetItem("Pисп ="))
             tableWidget.resizeRowsToContents()  # Авторазмер строк по содержимому
+            # Вычисляем минимальную высоту чтобы все строки были видны без внутреннего скроллбара.
+            # resizeRowsToContents() — синхронная операция, высоты строк корректны уже здесь.
+            _min_h = 4  # рамка
+            for _r in range(tableWidget.rowCount()):
+                _min_h += max(tableWidget.rowHeight(_r), 28)
+            tableWidget.setMinimumHeight(_min_h)
             # Выравнивание по центру для всех ячеек
             row_count = tableWidget.rowCount()  # Кол-во строк
             col_count = tableWidget.columnCount()  # Кол-во столбцов
@@ -544,6 +962,11 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
     def generate_report(self):
+        # report_worker.generate_report_async() строит PDF в фоновом потоке — при
+        # синхронной генерации на UI-потоке Windows считала окно "не отвечает" и
+        # рисовала поверх него мерцающее окно перерисовки на время вёрстки.
+        from report_data import DataCollector
+        from report_worker import generate_report_async
         if self._parent and hasattr(self._parent, 'get_seq_num_for_record') and hasattr(self._parent, 'generate_formatted_number') and self.test_id is not None:
             report_data = DataCollector.collect_from_window(self)
             if report_data:
@@ -551,18 +974,13 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 year = date_start[:4] if date_start else ""
                 seq_num = self._parent.get_seq_num_for_record(self.test_id, year) if year else 0
                 formatted_num = self._parent.generate_formatted_number(date_start, seq_num) if date_start and seq_num else ""
-                # Используем # type: ignore, так как ReportData создаётся динамически
-                report_data.basic_params["num"] = formatted_num  # type: ignore
+                if formatted_num:
+                    report_data["header"]["protocol_num"] = formatted_num
             file_path, _ = QFileDialog.getSaveFileName(self, "Сохранить отчёт", QDir.homePath(), "PDF files (*.pdf)")
             if file_path and report_data:
-                try:
-                    generate_pdf(report_data, file_path)
-                    print(f"Файл успешно сохранён в: {file_path}")
-                    QMessageBox.information(self, "Отчёт готов",
-                        f"PDF-отчёт успешно сформирован и сохранён:\n{file_path}")
-                except Exception as e:
-                    print(f"Ошибка при сохранении файла: {e}")
-                    QMessageBox.critical(self, "Ошибка генерации отчёта", str(e))
+                # Результат (готово/ошибка + путь к файлу) показывает само окно
+                # прогресса ReportProgressDialog — отдельный QMessageBox не нужен.
+                generate_report_async(self, report_data, file_path)
     
     def _load_users_to_combobox(self, combo: 'QComboBox'): # Заполняет QComboBox ФИО из таблицы users
         if not self._parent or not hasattr(self._parent, 'db'):
@@ -935,7 +1353,9 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         Таблица "Связанные испытания" остаётся read-only и просто отражает состояние группы.
         """
         from test_map_window import TestMapWindow
-        dlg = TestMapWindow(parent=self._parent, focus_id=self.test_id)
+        _user = getattr(self._parent, 'user', {}) or {}
+        _viewer = _user.get('role', 'viewer') == 'viewer'
+        dlg = TestMapWindow(parent=self._parent, focus_id=self.test_id, viewer=_viewer)
         # Сохраняем ссылку, чтобы окно не было удалено сборщиком мусора
         if not hasattr(self, '_map_windows'):
             self._map_windows = []

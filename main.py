@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QApplication, QMainWindow, QHeaderView, QTableView, QTableWidgetItem,
                                 QLabel, QStyledItemDelegate, QMenu, QMessageBox, QAbstractItemView,
                                 QDialog, QFileDialog, QHBoxLayout, QWidget, QPushButton, QSizePolicy,
-                                QScrollArea, QFrame)
+                                QScrollArea, QFrame, QCheckBox)
 from PySide6.QtCore import QDate, QDateTime, Qt, QModelIndex, QEvent, QRect
 from PySide6.QtGui import QPixmap, QIcon, QAction, QColor, QPen
 from PySide6.QtSql import QSqlQueryModel, QSqlQuery
@@ -15,11 +15,9 @@ from typing import Optional
 from Styles import AppStyle # Подключение файла со стилем программы
 from login_window import LoginWindow
 from users_window import UsersWindow
-from equipment_catalog_dialog import EquipmentCatalogDialog
-import bcrypt  # Для хэшей
-import pandas as pd
-from datetime import datetime
-from analytics_window import AnalyticsWindow
+# EquipmentCatalogDialog (тянет pandas) и AnalyticsWindow (тянет matplotlib) — тяжёлые
+# импорты, подключаются лениво внутри open_equipment_catalog()/open_analytics(),
+# чтобы не тормозить старт приложения, когда эти окна не открываются
 
 class CenterDelegate(QStyledItemDelegate):  # Делегат для центрирования текста в ячейках таблицы
     def initStyleOption(self, option, index):
@@ -52,7 +50,7 @@ class RowTintDelegate(QStyledItemDelegate):
     STATUS_COLORS = StatusDelegate.STATUS_COLORS
 
     def paint(self, painter, option, index):
-        status_index = index.sibling(index.row(), 9)
+        status_index = index.sibling(index.row(), 10)
         status = status_index.data() or ""
         color  = self.STATUS_COLORS.get(status, None)
 
@@ -103,6 +101,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.apply_modern_style()
         AppStyle.apply_to_widget(self) # Подключение единого стиля программы
 
+        self._activating = False  # Флаг реентрантности для eventFilter (см. его docstring)
         self.installEventFilter(self)  # ← Вот это главное!
 
         if role == 'viewer': # только просмотр
@@ -138,22 +137,24 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # Настройка заголовка таблицы
         header = self.tableView.horizontalHeader()
-        self.fixed_widths = [60, 50, 50, 150, 80, 80, 300, 110, 110, 110]  # Размеры колонок
+        self.fixed_widths = [60, 80, 50, 50, 150, 80, 80, 300, 110, 140, 110]  # Размеры колонок
         for i, width in enumerate(self.fixed_widths):
             header.resizeSection(i, width)  # Установка ширины
-            if i == 6:  # "Название" - растяжимая
+            if i == 7:  # "Название" - растяжимая
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
             else:
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
-        header.setSectionHidden(10, True)  # Скрытие колонки ID
+        header.setSectionHidden(11, True)  # Скрытие колонки ID
 
         # Сортировка и фильтрация
         # setSortingEnabled(True) вызывает внутреннюю Qt-сортировку которая конфликтует с нашей SQL-сортировкой — отключаем
         self.tableView.setSortingEnabled(False)
-        self.sort_columns = []  # Список активных колонок сортировки
-        self.sort_order = Qt.SortOrder.DescendingOrder  # Текущий порядок
-        self._col_sort_orders = {}  # Запоминаем порядок отдельно для каждой колонки
+        self.sort_columns = [0]  # Список активных колонок сортировки (по умолчанию — № по возрастанию)
+        self.sort_order = Qt.SortOrder.AscendingOrder  # Текущий порядок
+        self._col_sort_orders = {0: Qt.SortOrder.AscendingOrder}  # Запоминаем порядок отдельно для каждой колонки
         header.sectionClicked.connect(self.sort_by_column)  # Единственный обработчик клика
+        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)  # Стартовый индикатор — № по возрастанию
+        header.setSortIndicatorShown(True)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self.show_filter_menu)
 
@@ -168,12 +169,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.labelPageInfo.setAlignment(Qt.AlignmentFlag.AlignCenter)  # Центрирование текста в лейбле
       
         # Инициализация сортировки и фильтров
-        self.sort_order = Qt.SortOrder.DescendingOrder  # Новые сверху
         self.filters = {}  # Для хранения активных фильтров
         self._search_text = ""  # Текущий поисковый запрос
         self._period_filter_idx = 0  # Индекс фильтра по периоду
-        self._col_sort_orders = {}  # Порядок сортировки для каждой колонки отдельно
-        self.col_names = ["test_number", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]
+        self.col_names = ["test_number", "series", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]
 
         # Кнопки действий
         self.btnAdd.clicked.connect(self.add_test)  # Кнопка добавления
@@ -218,10 +217,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.update_page_info()  # Обновление информации о страницах
         self.go_to_last_page()  # Переход на последнюю страницу
 
-        self.tableView.setItemDelegateForColumn(9, StatusDelegate(self))  # колонка статуса — бейдж
+        self.tableView.setItemDelegateForColumn(10, StatusDelegate(self))  # колонка статуса — бейдж
         # Лёгкий тинт строки для всех остальных колонок
         self._row_tint = RowTintDelegate(self)
-        for col in range(9):
+        for col in range(10):
             self.tableView.setItemDelegateForColumn(col, self._row_tint)
 
         # === КОНТЕКСТНОЕ МЕНЮ ПО ПКМ НА СТРОКЕ ===
@@ -243,12 +242,28 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # === СТАТУС-БАР: имя пользователя ===
         fio  = (self.user or {}).get('fio', '—')
         role = (self.user or {}).get('role', '—')
-        user_label = QLabel(f"  👤 {fio}  |  Роль: {role}")
-        user_label.setStyleSheet("color: #6b7280; font-size: 9pt;")
-        self.statusbar.addPermanentWidget(user_label)
+        self._user_label = QLabel(f"  👤 {fio}  |  Роль: {role}")
+        self._user_label.setStyleSheet(f"color: {AppStyle.TEXT_MUTED}; font-size: 9pt;")
+        self.statusbar.addPermanentWidget(self._user_label)
         self._status_hint = QLabel("")
-        self._status_hint.setStyleSheet("color: #9ca3af; font-size: 9pt;")
+        self._status_hint.setStyleSheet(f"color: {AppStyle.TEXT_MUTED}; font-size: 9pt;")
         self.statusbar.addWidget(self._status_hint)
+
+        # === ПЕРЕКЛЮЧАТЕЛЬ ТЁМНОЙ ТЕМЫ (в статус-баре, справа) ===
+        self.chkTheme = QCheckBox()
+        self.chkTheme.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chkTheme.setToolTip("Переключить светлую / тёмную тему оформления")
+        # Приложение всегда стартует со светлой темой — сохранённое значение
+        # из БД сознательно не читаем на старте (пользователь переключает
+        # тему вручную каждый раз при необходимости, чекбокс это лишь отражает).
+        saved_theme = 'light'
+        self.chkTheme.setChecked(saved_theme == 'dark')          # до connect — без срабатывания сигнала
+        self.chkTheme.setText("☀  Светлая тема" if saved_theme == 'dark' else "🌙  Тёмная тема")
+        self.statusbar.addPermanentWidget(self.chkTheme)
+        self.chkTheme.toggled.connect(self.toggle_theme)
+        # Применяем тему ко всему приложению
+        AppStyle.apply_theme(saved_theme)
+        self._apply_statusbar_style()
 
         # Подсказка для поиска
         self.lineEditSearch.setToolTip(
@@ -269,16 +284,16 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             return
 
         row = index.row()
-        test_id = int(self.model.data(self.model.index(row, 10)))
+        test_id = int(self.model.data(self.model.index(row, 11)))
         test_num = str(self.model.data(self.model.index(row, 0)) or "")
         role = (self.user or {}).get('role', 'viewer')
 
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu { background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px; }
-            QMenu::item { padding: 7px 20px 7px 12px; border-radius: 4px; font-size: 9.5pt; }
-            QMenu::item:selected { background: #eff6ff; color: #1e3a8a; }
-            QMenu::separator { height: 1px; background: #e5e7eb; margin: 3px 8px; }
+        menu.setStyleSheet(f"""
+            QMenu {{ background: {AppStyle.MENU_BG}; color: {AppStyle.MENU_TEXT}; border: 1px solid {AppStyle.BORDER}; border-radius: 6px; padding: 4px; }}
+            QMenu::item {{ padding: 7px 20px 7px 12px; border-radius: 4px; font-size: 9.5pt; }}
+            QMenu::item:selected {{ background: {AppStyle.MENU_HOVER}; color: {AppStyle.TEXT}; }}
+            QMenu::separator {{ height: 1px; background: {AppStyle.BORDER}; margin: 3px 8px; }}
         """)
 
         act_view = menu.addAction("🔍  Открыть просмотр")
@@ -287,7 +302,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         menu.addSeparator()
 
         act_copy = menu.addAction(f"📋  Копировать номер  ({test_num})")
-        act_links = menu.addAction("🔗  Открыть связанные тесты")
+        act_links = menu.addAction("🗺️  Открыть карту испытаний")
         menu.addSeparator()
 
         submenu_report = menu.addMenu("📄  Сформировать отчёт")
@@ -322,18 +337,24 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self._status_hint.setText(f"Скопировано: {test_num}")
 
         elif chosen == act_links:
-            # Открываем окно просмотра сразу на вкладке «Связь»
-            dialog = DetailWindow(self, mode="view")
-            self.load_data_to_dialog(test_id, dialog)
-            # Переключаем на вкладку связей если она есть
-            if hasattr(dialog, 'tabWidget'):
-                for i in range(dialog.tabWidget.count()):
-                    if "связ" in dialog.tabWidget.tabText(i).lower():
-                        dialog.tabWidget.setCurrentIndex(i)
-                        break
-            dialog.show()
-            self.detail_windows.append(dialog)
-            dialog.finished.connect(lambda r: self.safe_remove_dialog(dialog))
+            # Открываем карту испытаний, центрированную на выбранном испытании
+            # (та же карта, что открывается из detail_window → «Оснастка и др» → «Карта испытаний»)
+            from test_map_window import TestMapWindow
+            _viewer = role == 'viewer'
+            dlg = TestMapWindow(parent=self, focus_id=test_id, viewer=_viewer)
+            if not hasattr(self, '_map_windows'):
+                self._map_windows = []
+            self._map_windows.append(dlg)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+            def _on_map_closed():
+                if dlg in self._map_windows:
+                    self._map_windows.remove(dlg)
+
+            dlg.destroyed.connect(_on_map_closed)
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
 
         elif chosen == act_pdf:
             self._generate_report(test_id, fmt="pdf")
@@ -342,7 +363,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self._generate_report(test_id, fmt="docx")
 
         elif chosen == act_delete:
-            name = str(self.model.data(self.model.index(row, 6)) or "")
+            name = str(self.model.data(self.model.index(row, 7)) or "")
             reply = QMessageBox.question(
                 self, "Подтверждение удаления",
                 f"Удалить запись?\n\n{test_num} — {name}",
@@ -353,9 +374,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 self.load_page()
 
     def _generate_report(self, test_id: int, fmt: str):
-        """Генерация отчёта PDF или DOCX для одной записи"""
+        """Генерация отчёта PDF или DOCX для одной записи.
+
+        Сам рендеринг PDF (reportlab) выполняется в фоновом потоке через
+        report_worker.generate_report_async() — иначе на время вёрстки
+        документа окно программы "замирает" и Windows рисует поверх него
+        мерцающее окно перерисовки (кажется, что программа зависла)."""
         try:
-            from report import generate_pdf  # или generate_docx
             row = self.db.get_test_by_id(test_id)
             if not row:
                 QMessageBox.warning(self, "Отчёт", "Запись не найдена")
@@ -365,14 +390,17 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             path, _ = QFileDialog.getSaveFileName(self, "Сохранить отчёт", default, ext)
             if not path:
                 return
-            # Открываем dialog чтобы собрать данные через DataCollector
+            # Сбор данных через DataCollector — быстрый (просто чтение виджетов),
+            # его можно оставить на UI-потоке. Долгая часть — сама генерация PDF.
             from detail_window import DetailWindow
             from report_data import DataCollector
+            from report_worker import generate_report_async
             dlg = DetailWindow(self, mode="view")
             self.load_data_to_dialog(test_id, dlg)
             data = DataCollector.collect_from_window(dlg)
-            generate_pdf(data, path)
-            QMessageBox.information(self, "Отчёт", f"Файл сохранён:\n{path}")
+            # Результат (готово/ошибка + путь к файлу) показывает само окно
+            # прогресса ReportProgressDialog — отдельный QMessageBox не нужен.
+            generate_report_async(self, data, path)
         except Exception as e:
             QMessageBox.critical(self, "Ошибка отчёта", str(e))
 
@@ -593,19 +621,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # и отсортирует строчно по дню, а не хронологически.
         sort_map = {
             0: "test_number",
-            1: "dn",
-            2: "pn",
-            3: "test_type",
-            4: "resource",
-            5: "heat",
-            6: "test_name",
-            7: "tests.date_start",   # ISO YYYY-MM-DD в таблице → хронологический порядок
-            8: "tests.date_end",     # ISO YYYY-MM-DD в таблице → хронологический порядок
-            9: "status",
-            10: "id"
+            1: "series",
+            2: "dn",
+            3: "pn",
+            4: "test_type",
+            5: "resource",
+            6: "heat",
+            7: "test_name",
+            8: "tests.date_start",   # ISO YYYY-MM-DD в таблице → хронологический порядок
+            9: "tests.date_end",     # ISO YYYY-MM-DD в таблице → хронологический порядок
+            10: "status",
+            11: "id"
         }
         # Колонки с числовым значением в текстовом поле
-        NUMERIC_COLS = {1, 2}   # DN, PN
+        NUMERIC_COLS = {2, 3}   # DN, PN
 
         # 3. Определяем порядок сортировки
         for col_idx in self.sort_columns:
@@ -614,7 +643,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             if col_idx == 0:  # № — по году, потом по порядковому номеру
                 sort_parts.append(f"SUBSTR(test_number, 1, 2) {order}")
                 sort_parts.append(f"CAST(SUBSTR(test_number, 4) AS INTEGER) {order}")
-            elif col_idx == 5:  # Нагрев
+            elif col_idx == 6:  # Нагрев
                 sort_parts.append(f"heat {order}, temp {order}")
             elif col_idx in NUMERIC_COLS:
                 # DN и PN — числа в TEXT-поле, кастим для правильной сортировки
@@ -627,7 +656,15 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # 4. Формируем SQL-запрос
         query_str = f"""
-            SELECT test_number, dn, pn, test_type, resource,
+            SELECT test_number,
+                COALESCE((
+                    SELECT g.series_number
+                    FROM test_group_members m
+                    JOIN test_groups g ON g.id = m.group_id
+                    WHERE m.test_id = tests.id AND g.series_number IS NOT NULL
+                    LIMIT 1
+                ), '—') AS series,
+                dn, pn, test_type, resource,
                 CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
                 test_name,
                 CASE WHEN date_start != '' AND date_start IS NOT NULL
@@ -648,7 +685,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.model.setQuery(query)  # Установка результата в модель
 
         # 5. Устанавливаем заголовки таблицы
-        headers = ["№", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Результат", "ID"]
+        headers = ["№", "Серия", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Результат", "ID"]
         for i, h in enumerate(headers):
             self.model.setHeaderData(i, Qt.Orientation.Horizontal, h)
 
@@ -656,8 +693,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         header = self.tableView.horizontalHeader()
         for i, width in enumerate(self.fixed_widths):
             header.resizeSection(i, width)  # Устанавливаем ширину
-            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == 6 else QHeaderView.ResizeMode.Fixed)  # Название — растяжимая
-        header.setSectionHidden(10, True)  # Скрываем колонку ID
+            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == 7 else QHeaderView.ResizeMode.Fixed)  # Название — растяжимая
+        header.setSectionHidden(11, True)  # Скрываем колонку ID
 
         # 7. Обновляем информацию о страницах (Пагинация)
         self.update_page_info()
@@ -671,7 +708,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         header = self.tableView.horizontalHeader()
         logical_index = header.logicalIndexAt(pos)
         # Только для нужных колонок
-        if logical_index not in [1, 2, 3, 4, 5, 9]:  # DN, PN, test_type, resource, heat_temp, result
+        if logical_index not in [2, 3, 4, 5, 6, 10]:  # DN, PN, test_type, resource, heat_temp, result
             return
 
         unique_values = self.get_unique_values(logical_index)
@@ -765,6 +802,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def export_to_excel(self):
         """Экспортирует текущую (отфильтрованную) выборку в Excel"""
+        import pandas as pd  # Тяжёлый импорт — только когда реально нужен экспорт
         path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", "", "Excel файлы (*.xlsx)")
         if not path:
             return
@@ -772,7 +810,15 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             where_clause, binds = self.build_where()
             sort_col = "id ASC"
             query_str = f"""
-                SELECT test_number, dn, pn, test_type, resource,
+                SELECT test_number,
+                    COALESCE((
+                        SELECT g.series_number
+                        FROM test_group_members m
+                        JOIN test_groups g ON g.id = m.group_id
+                        WHERE m.test_id = tests.id AND g.series_number IS NOT NULL
+                        LIMIT 1
+                    ), '—') AS series,
+                    dn, pn, test_type, resource,
                     CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
                     test_name, date_start, date_end, status
                 FROM tests{where_clause}
@@ -783,10 +829,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             for i, val in enumerate(binds):
                 query.bindValue(i, val)
             query.exec()
-            headers = ["№", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Статус"]
+            headers = ["№", "Серия", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Статус"]
             rows = []
             while query.next():
-                rows.append([query.value(i) for i in range(10)])
+                rows.append([query.value(i) for i in range(11)])
             df = pd.DataFrame(rows, columns=headers)
             df.to_excel(path, index=False)
             QMessageBox.information(self, "Экспорт", f"Файл сохранён:\n{path}")
@@ -844,7 +890,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         print("СИГНАЛ ПОЛУЧЕН! Начинаем сохранение...")
 
         data = self.collect_all_data_from_dialog(dialog)
-        if not data or len(data) < 29:
+        if not data or len(data) < 35:
             print(f"ОШИБКА: неверное количество полей: {len(data) if data else 'None'}")
             return
 
@@ -989,14 +1035,58 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             output_control = table_to_json(dialog.tableWidget_3)
 
             # === ЦИКЛЫ ===
-            cycles = {}
+            # tableWidget_4: строка 0 — "Перепад давления", строка 1 — "Количество циклов"
+            # (4 столбца — левый прямой/реверс, правый прямой/реверс). Раньше сохранялась
+            # только строка 1 — "Перепад давления" терялась при каждой перезагрузке записи.
+            cycles: dict = {}
             if dialog.tableWidget_4:
                 cycles = {
                     "left_pipe": (dialog.tableWidget_4.item(1, 0) or QTableWidgetItem("")).text(),
                     "left_with_body": (dialog.tableWidget_4.item(1, 1) or QTableWidgetItem("")).text(),
                     "right_pipe": (dialog.tableWidget_4.item(1, 2) or QTableWidgetItem("")).text(),
-                    "right_with_body": (dialog.tableWidget_4.item(1, 3) or QTableWidgetItem("")).text()
+                    "right_with_body": (dialog.tableWidget_4.item(1, 3) or QTableWidgetItem("")).text(),
+                    "diff_pressure": {
+                        "left_pipe": (dialog.tableWidget_4.item(0, 0) or QTableWidgetItem("")).text(),
+                        "left_with_body": (dialog.tableWidget_4.item(0, 1) or QTableWidgetItem("")).text(),
+                        "right_pipe": (dialog.tableWidget_4.item(0, 2) or QTableWidgetItem("")).text(),
+                        "right_with_body": (dialog.tableWidget_4.item(0, 3) or QTableWidgetItem("")).text(),
+                    },
                 }
+            # === СТАТУСЫ ГЕРМЕТИЧНОСТИ (затвор + внешняя среда, раздельно, для всех 3 этапов) ===
+            # Раньше в БД сохранялся только ОДИН итоговый текст (labelInputStatus, только
+            # для входного контроля) — при переоткрытии записи промежуточный/выходной
+            # контроль сбрасывались на "Не проводилось", а входной терял разделение на
+            # "затвор"/"внешняя среда". Теперь сохраняем сырое состояние всех 6 радиокнопок
+            # для каждого из 3 этапов — восстановление становится точным 1:1.
+            cycles["seal_status"] = {
+                suffix: self._get_seal_status(dialog, suffix)
+                for suffix in ('input', 'intermediate', 'output')
+            }
+            # failure_node — общий справочник, но выбранное значение хранится per-test
+            # failure_cycle — номер цикла конкретного испытания
+            cycles["failure_node"] = (
+                dialog.comboBoxFailureNode.currentText()
+                if hasattr(dialog, 'comboBoxFailureNode') else ""
+            )
+            cycles["failure_cycle"] = (
+                dialog.lineEditFailureCycle.text()
+                if hasattr(dialog, 'lineEditFailureCycle') else ""
+            )
+            # Плановый ресурс и статусы этапов — существующие виджеты, ранее не
+            # сохранялись. Нужны окну аналитики (KPI «Плановый ресурс», воронка
+            # ресурсных, линия плана в графике серии).
+            cycles["planned_resource"] = (
+                dialog.lineEditResource.text()
+                if hasattr(dialog, 'lineEditResource') else ""
+            )
+            cycles["input_status"] = (
+                dialog.labelInputStatus.text()
+                if hasattr(dialog, 'labelInputStatus') else ""
+            )
+            cycles["resource_status"] = (
+                dialog.labelResourceStatus.text()
+                if hasattr(dialog, 'labelResourceStatus') else ""
+            )
             cycles_json = json.dumps(cycles)
 
             # === АНАЛИЗ И ЗАКЛЮЧЕНИЕ ===
@@ -1067,6 +1157,40 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 
                 torque_output_json = json.dumps(output_rows)
 
+            # === ДЕФЕКТЫ (узел + категория, 2 пары) ===
+            defects = {
+                'node_1':     (dialog.comboBoxDefectNode_1.currentText()
+                               if hasattr(dialog, 'comboBoxDefectNode_1') else ''),
+                'category_1': (dialog.comboBoxDefectCategory_1.currentText()
+                               if hasattr(dialog, 'comboBoxDefectCategory_1') else ''),
+                'node_2':     (dialog.comboBoxDefectNode_2.currentText()
+                               if hasattr(dialog, 'comboBoxDefectNode_2') else ''),
+                'category_2': (dialog.comboBoxDefectCategory_2.currentText()
+                               if hasattr(dialog, 'comboBoxDefectCategory_2') else ''),
+            }
+            defects_json = json.dumps(defects, ensure_ascii=False)
+
+            # === ТИП УПРАВЛЕНИЯ (вкладка «Оснастка и др.») ===
+            control_type = ""
+            if hasattr(dialog, 'radioHandle'):
+                if dialog.radioGearbox.isChecked():
+                    control_type = "Редуктор"
+                elif dialog.radioElectric.isChecked():
+                    control_type = "Электропривод"
+                elif dialog.radioPneumatic.isChecked():
+                    control_type = "Пневмопривод"
+                elif dialog.radioHandle.isChecked():
+                    control_type = "Рукоятка"
+            control = {
+                'type':        control_type,
+                'model':       dialog.lineEditControlModel.text() if hasattr(dialog, 'lineEditControlModel') else "",
+                'force_move':  dialog.lineEditForceMove.text()    if hasattr(dialog, 'lineEditForceMove')    else "",
+                'force_break': dialog.lineEditForceBreak.text()   if hasattr(dialog, 'lineEditForceBreak')   else "",
+                'open_time':   dialog.lineEditOpenTime.text()     if hasattr(dialog, 'lineEditOpenTime')     else "",
+                'close_time':  dialog.lineEditCloseTime.text()    if hasattr(dialog, 'lineEditCloseTime')    else "",
+            }
+            control_json = json.dumps(control, ensure_ascii=False)
+
             # === ВОЗВРАЩАЕМ КОРТЕЖ ===
             return (
                 dn,                    # 0
@@ -1101,7 +1225,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 equipment_json,        # 29
                 torque_test_enabled,   # 30
                 torque_input_json,     # 31
-                torque_output_json     # 32
+                torque_output_json,    # 32
+                defects_json,          # 33
+                control_json,          # 34
             )
 
         except Exception as e:
@@ -1114,7 +1240,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if not selection_model or not selection_model.selectedRows():
             return
         row = selection_model.selectedRows()[0].row()
-        test_id_index = self.model.index(row, 10)
+        test_id_index = self.model.index(row, 11)
         test_id = int(self.model.data(test_id_index))
 
         dialog = DetailWindow(self, mode="edit")
@@ -1191,19 +1317,51 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 if not table or not json_str:
                     return
                 data = json.loads(json_str)
-                table.setRowCount(len(data))
+                # НЕ уменьшаем число строк ниже уже настроенного шаблона таблицы
+                # (иначе для старых записей с пустым JSON "[]" таблица схлопывалась
+                #  в 0 строк — пропадали сетка, заголовки левого столбца и строка "Рисп =").
+                if len(data) > table.rowCount():
+                    table.setRowCount(len(data))
                 for r, row_data in enumerate(data):
                     for c, val in enumerate(row_data):
                         table.setItem(r, c, QTableWidgetItem(val or ""))
             json_to_table(row[16], dialog.tableWidget)  # Входной контроль
             json_to_table(row[17], dialog.tableWidget_2)  # Промежуточный
             json_to_table(row[18], dialog.tableWidget_3)  # Выходной
+            cycles = json.loads(row[19]) if row[19] else {}  # Циклы
             if dialog.tableWidget_4:
-                cycles = json.loads(row[19]) if row[19] else {}  # Циклы
                 dialog.tableWidget_4.setItem(1, 0, QTableWidgetItem(cycles.get("left_pipe", "0")))
                 dialog.tableWidget_4.setItem(1, 1, QTableWidgetItem(cycles.get("left_with_body", "0")))
                 dialog.tableWidget_4.setItem(1, 2, QTableWidgetItem(cycles.get("right_pipe", "0")))
                 dialog.tableWidget_4.setItem(1, 3, QTableWidgetItem(cycles.get("right_with_body", "0")))
+                diff_pressure = cycles.get("diff_pressure", {})
+                dialog.tableWidget_4.setItem(0, 0, QTableWidgetItem(diff_pressure.get("left_pipe", "")))
+                dialog.tableWidget_4.setItem(0, 1, QTableWidgetItem(diff_pressure.get("left_with_body", "")))
+                dialog.tableWidget_4.setItem(0, 2, QTableWidgetItem(diff_pressure.get("right_pipe", "")))
+                dialog.tableWidget_4.setItem(0, 3, QTableWidgetItem(diff_pressure.get("right_with_body", "")))
+            # failure_node: значение per-test, но варианты из общего справочника
+            if hasattr(dialog, 'comboBoxFailureNode'):
+                node = cycles.get("failure_node", "")
+                if node:
+                    # Если значение уже есть в списке — выбираем, иначе просто вписываем текст
+                    idx = dialog.comboBoxFailureNode.findText(node)
+                    if idx >= 0:
+                        dialog.comboBoxFailureNode.setCurrentIndex(idx)
+                    else:
+                        dialog.comboBoxFailureNode.setCurrentText(node)
+            if hasattr(dialog, 'lineEditFailureCycle'):
+                dialog.lineEditFailureCycle.setText(cycles.get("failure_cycle", ""))
+
+            # Плановый ресурс + восстановление статусов этапов (см. save-часть в
+            # collect_data). Без восстановления открытие+пересохранение теста
+            # сбросило бы метки в «Не проводилось» и затёрло сохранённый статус.
+            if hasattr(dialog, 'lineEditResource'):
+                dialog.lineEditResource.setText(cycles.get("planned_resource", ""))
+            self._restore_resource_status(dialog, cycles.get("resource_status", ""))
+            seal_statuses = cycles.get("seal_status", {})
+            for _suffix in ('input', 'intermediate', 'output'):
+                self._restore_seal_status(dialog, _suffix, seal_statuses.get(_suffix, {}))
+
             if dialog.textEditAnalysis:
                 dialog.textEditAnalysis.setPlainText(row[20])  # Анализ
             if dialog.listWidgetPhotos_2:
@@ -1265,6 +1423,43 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                         item = QTableWidgetItem(val)
                         dialog.tableWidgetTorqueOutput.setItem(r, c, item)
 
+            # Загрузка дефектов (узел + категория, 2 пары)
+            if len(row) > 35 and row[35]:
+                defects = json.loads(row[35]) if row[35] else {}
+                for idx, (node_attr, cat_attr) in enumerate([
+                    ('comboBoxDefectNode_1', 'comboBoxDefectCategory_1'),
+                    ('comboBoxDefectNode_2', 'comboBoxDefectCategory_2'),
+                ], start=1):
+                    node_val = defects.get(f'node_{idx}', '')
+                    cat_val  = defects.get(f'category_{idx}', '')
+                    node_cb = getattr(dialog, node_attr, None)
+                    cat_cb  = getattr(dialog, cat_attr, None)
+                    if node_cb and node_val:
+                        i = node_cb.findText(node_val)
+                        node_cb.setCurrentIndex(i) if i >= 0 else node_cb.setCurrentText(node_val)
+                    if cat_cb and cat_val:
+                        i = cat_cb.findText(cat_val)
+                        cat_cb.setCurrentIndex(i) if i >= 0 else cat_cb.setCurrentText(cat_val)
+
+            # Загрузка типа управления (вкладка «Оснастка и др.»)
+            if len(row) > 36 and row[36] and hasattr(dialog, 'radioHandle'):
+                control = json.loads(row[36]) if row[36] else {}
+                radio_by_type = {
+                    'Рукоятка':      'radioHandle',
+                    'Редуктор':      'radioGearbox',
+                    'Электропривод': 'radioElectric',
+                    'Пневмопривод':  'radioPneumatic',
+                }
+                rb_attr = radio_by_type.get(control.get('type', ''))
+                if rb_attr and hasattr(dialog, rb_attr):
+                    getattr(dialog, rb_attr).setChecked(True)  # включит нужные поля через toggled
+                if hasattr(dialog, 'lineEditControlModel'):
+                    dialog.lineEditControlModel.setText(control.get('model', ''))
+                    dialog.lineEditForceMove.setText(control.get('force_move', ''))
+                    dialog.lineEditForceBreak.setText(control.get('force_break', ''))
+                    dialog.lineEditOpenTime.setText(control.get('open_time', ''))
+                    dialog.lineEditCloseTime.setText(control.get('close_time', ''))
+
         dialog.test_id = test_id
    
         test_number = str(row[1]) if row and len(row) > 1 and row[1] else None  # Получаем строковый номер испытания
@@ -1275,16 +1470,59 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if hasattr(dialog, 'load_links'):   # Загружаем связанные тесты
             dialog.load_links()
 
+    @staticmethod
+    def _get_seal_status(dialog, suffix: str) -> dict:
+        """Считывает сырое состояние двух групп радиокнопок герметичности одного этапа
+        (_input/_intermediate/_output): "затвор" (Closure) и "к внешней среде" (External).
+        Возвращает {'closure': 'passed'|'failed'|'not_tested', 'external': ...} —
+        именно в таком сыром виде статус сохраняется в БД (cycles.seal_status),
+        чтобы при следующем открытии записи восстановить каждую радиокнопку точно."""
+        def state(group: str) -> str:
+            failed = getattr(dialog, f'radioButton{group}Failed_{suffix}', None)
+            passed = getattr(dialog, f'radioButton{group}Passed_{suffix}', None)
+            if failed and failed.isChecked():
+                return 'failed'
+            if passed and passed.isChecked():
+                return 'passed'
+            return 'not_tested'
+        return {'closure': state('Closure'), 'external': state('External')}
+
+    @staticmethod
+    def _restore_seal_status(dialog, suffix: str, seal_status: dict):
+        """Восстанавливает обе группы радиокнопок герметичности одного этапа из сырого
+        состояния, сохранённого _get_seal_status(). В отличие от старого варианта
+        (восстановление из одного объединённого текстового статуса), здесь "затвор" и
+        "к внешней среде" переключаются независимо и точно как были сохранены."""
+        cap = {'passed': 'Passed', 'failed': 'Failed', 'not_tested': 'NotTested'}
+        for group, key in (('Closure', 'closure'), ('External', 'external')):
+            value = seal_status.get(key, 'not_tested')
+            rb = getattr(dialog, f'radioButton{group}{cap.get(value, "NotTested")}_{suffix}', None)
+            if rb:
+                rb.setChecked(True)
+
+    @staticmethod
+    def _restore_resource_status(dialog, status: str):
+        """Восстанавливает радиокнопки статуса ресурса из сохранённого текста метки.
+        Отображение 1:1 (одна эксклюзивная группа из 3 кнопок)."""
+        mapping = {
+            'Пройдено':    'radioButtonResourcePassed',
+            'Не пройдено': 'radioButtonResourceFailed',
+        }
+        target = mapping.get(status, 'radioButtonResourceNotTested')
+        rb = getattr(dialog, target, None)
+        if rb:
+            rb.setChecked(True)
+
     def delete_test(self): # Удаление записи
         current_index = self.tableView.currentIndex()
         if not current_index.isValid():
             QMessageBox.warning(self, "Удаление", "Выберите запись для удаления")
             return
         row = current_index.row()
-        test_id_index = self.model.index(row, 10)
+        test_id_index = self.model.index(row, 11)
         test_id = int(self.model.data(test_id_index, Qt.ItemDataRole.DisplayRole))
         # Получаем название для подтверждения
-        name_index = self.model.index(row, 6)
+        name_index = self.model.index(row, 7)
         name = self.model.data(name_index) or ""
         reply = QMessageBox.question(
             self, "Подтверждение удаления",
@@ -1298,7 +1536,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def open_detail_window(self, index: QModelIndex):
         row_idx = index.row()
-        test_id_index = self.model.index(row_idx, 10)
+        test_id_index = self.model.index(row_idx, 11)
         test_id = int(self.model.data(test_id_index))
 
         dialog = DetailWindow(self, mode="view")
@@ -1346,6 +1584,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.update_page_info()
     
     def open_equipment_catalog(self): # Открывает окно справочника оснастки
+        from equipment_catalog_dialog import EquipmentCatalogDialog  # Тяжёлый импорт (pandas) — лениво
         dialog = EquipmentCatalogDialog(self) # ← передаём self (MainWindow)
         dialog.exec()
     
@@ -1363,18 +1602,52 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         header.setMinimumSectionSize(80)
         header.setStretchLastSection(False)
 
-        # Стиль для статус-бара и кнопок f8f9fa  dee2e6
-        self.statusbar.setStyleSheet("""
-            QStatusBar {
-                background-color: #f8f9fa;
-                border-top: 1px solid #dee2e6;
-            }
+        # Стиль статус-бара — из активной темы
+        self._apply_statusbar_style()
+
+    def _apply_statusbar_style(self):
+        """Красит статус-бар и его подписи по текущей теме (свет/тьма)."""
+        self.statusbar.setStyleSheet(f"""
+            QStatusBar {{
+                background-color: {AppStyle.STATUSBAR_BG};
+                border-top: 1px solid {AppStyle.BORDER};
+                color: {AppStyle.TEXT};
+            }}
         """)
-          
+        if hasattr(self, '_user_label'):
+            self._user_label.setStyleSheet(f"color: {AppStyle.TEXT_MUTED}; font-size: 9pt;")
+        if hasattr(self, '_status_hint'):
+            self._status_hint.setStyleSheet(f"color: {AppStyle.TEXT_MUTED}; font-size: 9pt;")
+
+    def toggle_theme(self, checked: bool):
+        """Переключает тему оформления всего приложения и запоминает выбор."""
+        name = 'dark' if checked else 'light'
+        AppStyle.apply_theme(name)          # применяет ко всем открытым окнам
+        self._apply_statusbar_style()       # статус-бар со своим stylesheet — обновляем отдельно
+        self.chkTheme.setText("☀  Светлая тема" if checked else "🌙  Тёмная тема")
+        try:
+            self.db.set_setting('theme', name)
+        except Exception as e:
+            print(f"Не удалось сохранить тему: {e}")
+
     def eventFilter(self, obj, event):
+        """Поднимает окно наверх при клике/активации.
+
+        Защита от реентрантности: raise_()/activateWindow() сами могут
+        синхронно породить новое событие WindowActivate (например, когда
+        смена темы перекрашивает системный titlebar через SetWindowPos —
+        см. AppStyle.apply_native_titlebar). Без флага _activating это
+        приводило к бесконечной рекурсии активации окна и подвисанию
+        программы (закрыть можно было только через диспетчер задач).
+        """
         if obj == self and event.type() in (QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
-            self.raise_()
-            self.activateWindow()
+            if not self._activating:
+                self._activating = True
+                try:
+                    self.raise_()
+                    self.activateWindow()
+                finally:
+                    self._activating = False
         return super().eventFilter(obj, event)
 
     def edit_test_by_id(self, test_id: int):
@@ -1407,13 +1680,18 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         return dialog
     
     def open_analytics(self):
+        from analytics_window import AnalyticsWindow  # Тяжёлый импорт (matplotlib) — лениво
         dialog = AnalyticsWindow(self, self.db)
         dialog.exec()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    # Логотип компании — заголовок окна + панель задач (для всех окон приложения)
+    app.setWindowIcon(QIcon("icons/logo.ico"))
 
     # === Запуск приложения ===
     window = MainWindow()
     window.show()
+    # Системный заголовок окна перекрашиваем под тему уже после показа окна
+    AppStyle.apply_native_titlebar(window)
     sys.exit(app.exec())

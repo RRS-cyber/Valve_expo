@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsPathItem,
     QApplication, QFrame, QMessageBox, QGraphicsLineItem,
     QListWidget, QListWidgetItem, QSplitter, QAbstractItemView,
-    QLineEdit
+    QLineEdit, QFileDialog
 )
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal, QPoint
 from PySide6.QtGui import (
     QPainter, QPen, QBrush, QColor, QFont, QPainterPath,
-    QPainterPathStroker
+    QPainterPathStroker, QFontMetrics
 )
 
 # ──────────────────────────────────────────────────────
@@ -41,16 +41,16 @@ STATUS_PALETTE: Dict[str, str] = {
 }
 DEFAULT_COLOR = "#607080"
 
-NODE_W   = 240
-NODE_PAD = 10
-HEADER_H = 30
-LINE_H   = 16
-ARROW_SZ = 10
-GRID     = 20
-EDGE_CLR = "#90A4AE"
-EDGE_SEL = "#FF6B6B"
-# Новое: цвет для узлов без связей
-ORPHAN_COLOR = "#FF9800"  # оранжевый
+NODE_W    = 260
+NODE_PAD  = 8
+HEADER_H  = 38
+LINE_H    = 18
+ACCENT_W  = 5    # ширина цветной полосы статуса слева
+ARROW_SZ  = 10
+GRID      = 20
+EDGE_CLR  = "#90A4AE"
+EDGE_SEL  = "#FF6B6B"
+ORPHAN_COLOR = "#FF9800"
 
 
 # ──────────────────────────────────────────────────────
@@ -59,7 +59,8 @@ ORPHAN_COLOR = "#FF9800"  # оранжевый
 class NodeData:
     def __init__(self, test_id: int, test_number: str, dn: str, pn: str,
                  test_name: str, status: str, construction: str = "",
-                 date_end: str = "", x: float = 0.0, y: float = 0.0):
+                 date_end: str = "", result: str = "",
+                 x: float = 0.0, y: float = 0.0):
         self.test_id      = test_id
         self.test_number  = test_number
         self.dn           = dn
@@ -68,36 +69,39 @@ class NodeData:
         self.status       = status
         self.construction = construction
         self.date_end     = date_end
+        self.result       = result
         self.x            = x
         self.y            = y
 
 
-def _wrap(text: str, max_chars: int = 34) -> List[str]:
-    if not text:
-        return []
-    words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        candidate = (cur + " " + w).strip()
-        if cur and len(candidate) > max_chars:
-            lines.append(cur)
-            cur = w
-        else:
-            cur = candidate
-    if cur:
-        lines.append(cur)
-    return lines
-
 
 def _node_h(data: NodeData) -> float:
-    h = HEADER_H + NODE_PAD
-    h += max(1, min(len(_wrap(data.test_name)), 3)) * LINE_H + NODE_PAD
+    """Точная высота карточки через QFontMetrics — совпадает с paint."""
+    tw  = int(NODE_W - ACCENT_W - 16)   # ширина текстовой области
+    WW  = int(Qt.TextFlag.TextWordWrap)
+
+    def _th(text: str, pt: int, bold: bool = False) -> float:
+        if not text:
+            return 0.0
+        f = QFont("Segoe UI", pt)
+        if bold:
+            f.setBold(True)
+        return float(QFontMetrics(f).boundingRect(0, 0, tw, 10000, WW, text).height())
+
+    h  = float(HEADER_H)
+    h += NODE_PAD + _th(data.test_name, 9, True) + NODE_PAD
     if data.construction:
-        h += NODE_PAD
-        h += max(1, min(len(_wrap(data.construction)), 4)) * LINE_H + 2
+        h += 1 + NODE_PAD
+        h += _th("Конструктивные особенности", 7) + 3
+        h += _th(data.construction, 8) + NODE_PAD
+    if data.result:
+        h += 1 + NODE_PAD
+        h += _th("Результат", 7) + 3
+        h += _th(data.result, 8) + NODE_PAD
     if data.date_end:
-        h += LINE_H + 4
-    h += NODE_PAD
+        h += 1 + 5 + _th(f"Дата окончания: {data.date_end}", 8) + NODE_PAD
+    else:
+        h += 4
     return h
 
 
@@ -137,88 +141,139 @@ class NodeItem(QGraphicsItem):
         return p
 
     def paint(self, painter: QPainter, option, widget=None):
-        d   = self._nd
-        clr = QColor(STATUS_PALETTE.get(d.status, DEFAULT_COLOR))
-        r   = QRectF(0, 0, NODE_W, self._h)
+        d    = self._nd
+        clr  = QColor(STATUS_PALETTE.get(d.status, DEFAULT_COLOR))
+        r    = QRectF(0, 0, NODE_W, self._h)
+        x0   = float(ACCENT_W + 8)
+        tw   = NODE_W - x0 - 8
+        WW   = Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft
+        SEP  = QColor("#143050")
+        LBL  = QColor("#8AACBB")    # подписи секций
+        W    = QColor("#FFFFFF")    # основной текст белый
 
-        # тень
+        # ── Тень ─────────────────────────────────────────
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 45))
-        painter.drawRoundedRect(r.adjusted(4, 4, 4, 4), 10, 10)
+        painter.setBrush(QColor(0, 0, 0, 60))
+        painter.drawRoundedRect(r.adjusted(3, 4, 3, 4), 10, 10)
 
-        # фон
+        # ── Фон карточки ─────────────────────────────────
         if self._connecting:
-            painter.setBrush(clr.lighter(150))
-            painter.setPen(QPen(QColor("#FFD700"), 2.5, Qt.PenStyle.DashLine))
+            body_clr   = clr.darker(180)
+            border_pen = QPen(QColor("#FFD700"), 2.5, Qt.PenStyle.DashLine)
         elif self.isSelected():
-            painter.setBrush(clr.lighter(135))
-            painter.setPen(QPen(QColor("#FFFFFF"), 2.5))
+            body_clr   = clr.darker(190)
+            border_pen = QPen(QColor("#FFFFFF"), 2.5)
         elif self._hovered:
-            painter.setBrush(clr.lighter(120))
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
+            body_clr   = clr.darker(210)
+            border_pen = QPen(QColor("#FFFFFF"), 1.5)
         else:
-            painter.setBrush(clr)
-            painter.setPen(QPen(clr.darker(140), 1))
+            body_clr   = clr.darker(230)
+            border_pen = QPen(clr.darker(160), 1)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(body_clr)
         painter.drawRoundedRect(r, 10, 10)
 
-        # оранжевая обводка для узлов без рёбер (одиночные в группе)
+        # ── Клиппинг + внутренние заливки ────────────────
+        painter.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 10, 10)
+        painter.setClipPath(clip)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(clr)
+        painter.drawRect(QRectF(0, 0, ACCENT_W, self._h))   # цветная полоса
+        painter.setBrush(clr.darker(340))
+        painter.drawRect(QRectF(0, 0, NODE_W, HEADER_H))    # шапка
+        painter.restore()
+
+        # ── Граница ──────────────────────────────────────
+        painter.setPen(border_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(r, 10, 10)
+
+        # ── Шапка: строка 1 — № (лево) и Статус (право) ─
+        h1 = HEADER_H // 2 + 1
+        h2 = HEADER_H - h1
+        hdr = QRectF(x0, 1, tw, h1)
+
+        painter.setPen(W)
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        painter.drawText(hdr, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         f"№ {d.test_number}")
+
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.drawText(hdr, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                         d.status)
+
+        # ── Шапка: строка 2 — DN / PN ────────────────────
+        painter.setPen(QColor("#FFFFFF"))
+        painter.setFont(QFont("Segoe UI", 8))
+        painter.drawText(QRectF(x0, h1, tw, h2),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         f"DN{d.dn}   PN{d.pn}")
+
+        # ── Наименование (жирный белый, 9pt) ─────────────
+        y = float(HEADER_H + NODE_PAD)
+        painter.setPen(W)
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        nr = painter.boundingRect(QRectF(x0, y, tw, 2000), WW, d.test_name)
+        painter.drawText(nr, WW, d.test_name)
+        y = nr.bottom() + NODE_PAD
+
+        # ── Конструктивные особенности ────────────────────
+        if d.construction:
+            painter.setPen(QPen(SEP, 1))
+            painter.drawLine(int(x0), int(y), NODE_W - 8, int(y))
+            y += NODE_PAD
+
+            painter.setFont(QFont("Segoe UI", 7))
+            painter.setPen(LBL)
+            lr = painter.boundingRect(QRectF(x0, y, tw, 200),
+                                      Qt.TextFlag.TextWordWrap, "Конструктивные особенности")
+            painter.drawText(lr, Qt.TextFlag.TextWordWrap, "Конструктивные особенности")
+            y = lr.bottom() + 3
+
+            painter.setFont(QFont("Segoe UI", 8))
+            painter.setPen(W)
+            cr = painter.boundingRect(QRectF(x0, y, tw, 2000), WW, d.construction)
+            painter.drawText(cr, WW, d.construction)
+            y = cr.bottom() + NODE_PAD
+
+        # ── Результат ─────────────────────────────────────
+        if d.result:
+            painter.setPen(QPen(SEP, 1))
+            painter.drawLine(int(x0), int(y), NODE_W - 8, int(y))
+            y += NODE_PAD
+
+            painter.setFont(QFont("Segoe UI", 7))
+            painter.setPen(LBL)
+            lr = painter.boundingRect(QRectF(x0, y, tw, 200),
+                                      Qt.TextFlag.TextWordWrap, "Результат")
+            painter.drawText(lr, Qt.TextFlag.TextWordWrap, "Результат")
+            y = lr.bottom() + 3
+
+            painter.setFont(QFont("Segoe UI", 8))
+            painter.setPen(W)
+            rr = painter.boundingRect(QRectF(x0, y, tw, 2000), WW, d.result)
+            painter.drawText(rr, WW, d.result)
+            y = rr.bottom() + NODE_PAD
+
+        # ── Дата окончания ────────────────────────────────
+        if d.date_end:
+            painter.setPen(QPen(SEP, 1))
+            painter.drawLine(int(x0), int(y), NODE_W - 8, int(y))
+            y += 5
+            painter.setFont(QFont("Segoe UI", 8))
+            painter.setPen(W)
+            dr = painter.boundingRect(QRectF(x0, y, tw, 200),
+                                      WW, f"Дата окончания: {d.date_end}")
+            painter.drawText(dr, WW, f"Дата окончания: {d.date_end}")
+
+        # ── Обводка для узлов без связей ─────────────────
         if not self.has_edges:
             painter.setPen(QPen(QColor(ORPHAN_COLOR), 2.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(r, 10, 10)
-
-        # шапка — полная заливка
-        hr = QRectF(0, 0, NODE_W, HEADER_H)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 90))
-        painter.drawRoundedRect(hr, 10, 10)
-        painter.drawRect(QRectF(0, 10, NODE_W, HEADER_H - 10))
-
-        painter.setPen(QColor("#FFFFFF"))
-        f = QFont("Segoe UI", 9, QFont.Weight.Bold)
-        painter.setFont(f)
-        painter.drawText(
-            QRectF(NODE_PAD, 0, NODE_W - NODE_PAD * 2, HEADER_H),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            f"№ {d.test_number}    DN{d.dn}  PN{d.pn}"
-        )
-
-        # название
-        y = float(HEADER_H + NODE_PAD)
-        painter.setFont(QFont("Segoe UI", 8))
-        painter.setPen(QColor("#FFFFFF"))
-        for line in _wrap(d.test_name)[:3]:
-            painter.drawText(QRectF(NODE_PAD, y, NODE_W - NODE_PAD * 2, LINE_H),
-                             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, line)
-            y += LINE_H
-
-        if d.construction or d.date_end:
-            y += NODE_PAD
-            painter.setPen(QPen(QColor(255, 255, 255, 50), 1))
-            painter.drawLine(NODE_PAD, int(y), NODE_W - NODE_PAD, int(y))
-            y += NODE_PAD
-
-        # конструктивные особенности
-        if d.construction:
-            fi = QFont("Segoe UI", 7)
-            fi.setItalic(True)
-            painter.setFont(fi)
-            painter.setPen(QColor(255, 255, 255, 180))
-            for line in _wrap(d.construction)[:4]:
-                painter.drawText(QRectF(NODE_PAD, y, NODE_W - NODE_PAD * 2, LINE_H),
-                                 Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, line)
-                y += LINE_H
-            y += 2
-
-        # дата окончания
-        if d.date_end:
-            painter.setFont(QFont("Segoe UI", 7))
-            painter.setPen(QColor(255, 255, 255, 160))
-            painter.drawText(
-                QRectF(NODE_PAD, y, NODE_W - NODE_PAD * 2, LINE_H),
-                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
-                f"Окончание: {d.date_end}"
-            )
 
     def hoverEnterEvent(self, e):
         self._hovered = True
@@ -376,7 +431,8 @@ class MapScene(QGraphicsScene):
         self.connect_src: Optional[NodeItem] = None
         self.waiting_first_node: bool        = False
         self._tmp_line: Optional[QGraphicsLineItem] = None
-        self.group_id: Optional[int] = None  # Новое: текущая группа
+        self.group_id: Optional[int] = None
+        self.viewer_mode: bool = False
 
     def add_node(self, nd: NodeData) -> NodeItem:
         item = NodeItem(nd, self)
@@ -434,6 +490,8 @@ class MapScene(QGraphicsScene):
         self.sig_save.emit()
 
     def enter_connect_mode(self):
+        if self.viewer_mode:
+            return
         self.waiting_first_node = True
         self.connect_src = None
 
@@ -477,7 +535,8 @@ class MapScene(QGraphicsScene):
         if event.key() == Qt.Key.Key_Escape:
             self.cancel_connect()
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.remove_selected_edges()
+            if not self.viewer_mode:
+                self.remove_selected_edges()
         super().keyPressEvent(event)
 
 
@@ -576,11 +635,12 @@ class MapView(QGraphicsView):
 # ──────────────────────────────────────────────────────
 class TestMapWindow(QDialog):
 
-    def __init__(self, parent=None, focus_id: Optional[int] = None):
+    def __init__(self, parent=None, focus_id: Optional[int] = None, viewer: bool = False):
         super().__init__(parent)
         self._main    = parent
         self.focus_id = focus_id
         self._group_id: Optional[int] = None
+        self._viewer  = viewer
 
         self.setWindowTitle("Карта испытаний")
         self.setWindowFlags(
@@ -654,11 +714,20 @@ class TestMapWindow(QDialog):
 
         # тулбар
         toolbar = QFrame()
-        toolbar.setFixedHeight(112)
+        toolbar.setFixedHeight(138)
         toolbar.setStyleSheet("background:#16191F;border-bottom:1px solid #2A3040;")
         tb = QVBoxLayout(toolbar)
-        tb.setContentsMargins(12, 6, 12, 6)
-        tb.setSpacing(6)
+        tb.setContentsMargins(12, 4, 12, 4)
+        tb.setSpacing(4)
+
+        # Строка 0: серия испытаний (центрировано)
+        self._series_lbl = QLabel("")
+        self._series_lbl.setFixedHeight(22)
+        self._series_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._series_lbl.setStyleSheet(
+            "color:#FFD580;font:bold 12px 'Segoe UI';background:transparent;"
+        )
+        tb.addWidget(self._series_lbl)
 
         # Строка 1: название и кнопки управления тестами
         row1 = QHBoxLayout()
@@ -681,17 +750,26 @@ class TestMapWindow(QDialog):
             )
             return b
 
-        btn_add_test = mkbtn("➕ Добавить испытание", "Добавить испытание в группу", "#1A3A5C")
-        btn_add_test.clicked.connect(self._add_test_to_group)
+        self._btn_add_test = mkbtn("➕ Добавить испытание", "Добавить испытание в группу", "#1A3A5C")
+        self._btn_add_test.clicked.connect(self._add_test_to_group)
 
-        btn_del_test = mkbtn("❌ Удалить испытание", "Удалить испытание из группы", "#5C1A1A")
-        btn_del_test.clicked.connect(self._remove_test_from_group)
+        self._btn_del_test = mkbtn("❌ Удалить испытание", "Удалить испытание из группы", "#5C1A1A")
+        self._btn_del_test.clicked.connect(self._remove_test_from_group)
 
         btn_close = mkbtn("✕ Закрыть", "Закрыть карту", "#5C1A1A")
         btn_close.clicked.connect(self.close)
 
-        row1.addWidget(btn_add_test)
-        row1.addWidget(btn_del_test)
+        if self._viewer:
+            viewer_badge = QLabel("  🔒 Режим просмотра  ")
+            viewer_badge.setStyleSheet(
+                "color:#FFE4B0;font:bold 10px 'Segoe UI';"
+                "background:#7A3500;border-radius:4px;padding:2px 6px;"
+                "border:1px solid #A0520A;"
+            )
+            row1.addWidget(viewer_badge)
+
+        row1.addWidget(self._btn_add_test)
+        row1.addWidget(self._btn_del_test)
         row1.addWidget(btn_close)
         tb.addLayout(row1)
 
@@ -702,8 +780,8 @@ class TestMapWindow(QDialog):
         self._btn_conn.setCheckable(True)
         self._btn_conn.toggled.connect(self._toggle_connect)
 
-        btn_del_link = mkbtn("⌫ Удалить связь", "Выделите связь → Delete", "#5C1A1A")
-        btn_del_link.clicked.connect(self._scene.remove_selected_edges)
+        self._btn_del_link = mkbtn("⌫ Удалить связь", "Выделите связь → Delete", "#5C1A1A")
+        self._btn_del_link.clicked.connect(self._scene.remove_selected_edges)
 
         btn_fit = mkbtn("🔍 Вписать", "Вписать в экран")
         btn_fit.clicked.connect(lambda: self._view.fit_all())
@@ -711,11 +789,22 @@ class TestMapWindow(QDialog):
         btn_reload = mkbtn("↺ Обновить", "Перечитать из БД")
         btn_reload.clicked.connect(lambda: self._load_tree(self.focus_id))
 
+        self._btn_series_report = mkbtn("📄 Отчёт по серии",
+                                        "Сформировать PDF-отчёт по текущей серии испытаний", "#1A4C2E")
+        self._btn_series_report.clicked.connect(self._export_series_report)
+
         row2.addWidget(self._btn_conn)
-        row2.addWidget(btn_del_link)
+        row2.addWidget(self._btn_del_link)
         row2.addWidget(btn_fit)
         row2.addWidget(btn_reload)
+        row2.addWidget(self._btn_series_report)
         row2.addStretch()
+
+        if self._viewer:
+            for btn in (self._btn_add_test, self._btn_del_test,
+                        self._btn_conn, self._btn_del_link):
+                btn.setEnabled(False)
+                btn.setToolTip("Недоступно в режиме просмотра")
         tb.addLayout(row2)
 
         rv.addWidget(toolbar)
@@ -814,6 +903,7 @@ class TestMapWindow(QDialog):
                 status=str(t[5]),
                 construction=str(t[6]) if len(t) > 6 and t[6] else "",
                 date_end=str(t[7]) if len(t) > 7 and t[7] else "",
+                result=str(t[8]) if len(t) > 8 and t[8] else "",
                 x=float(x), y=float(y)
             )
             self._scene.add_node(nd)
@@ -823,6 +913,13 @@ class TestMapWindow(QDialog):
             self._scene.add_edge(a, b)
 
         self._scene._update_orphan_status()
+
+        # В режиме просмотра — запрещаем перемещение узлов
+        self._scene.viewer_mode = self._viewer
+        if self._viewer:
+            for node in self._scene.nodes.values():
+                node.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+
         QApplication.processEvents()
         self._view.fit_all()
 
@@ -843,6 +940,25 @@ class TestMapWindow(QDialog):
                 self._title_lbl.setText(f"№{focus_number} (связан с {count} шт: {nums_str})")
         else:
             self._title_lbl.setText(f"Карта испытаний  —  {len(member_ids)} шт.")
+
+        # Автоназначаем серию (ретроактивно для старых данных: если есть связи, но нет серии)
+        if group_links and not db.get_series_number(self._group_id):
+            from datetime import datetime
+            db.assign_series_number(self._group_id, datetime.now().year)
+
+        self._update_series_label()
+
+    def _update_series_label(self):
+        """Обновляет строку серии испытаний в заголовке карты."""
+        db = self._get_db()
+        if db is None or self._group_id is None:
+            self._series_lbl.setText("")
+            return
+        series_num = db.get_series_number(self._group_id)
+        if series_num:
+            self._series_lbl.setText(f"Серия испытаний  №{series_num}")
+        else:
+            self._series_lbl.setText("")
 
     def _fill_list(self):
         self._list.clear()
@@ -893,11 +1009,13 @@ class TestMapWindow(QDialog):
     def _demo_data(self):
         demo = [
             NodeData(1, "26-105", "200", "160", "Ресурсное испытание A",
-                     "Пройдено", "Фторопласт", "15.03.2025", -360, -80),
+                     "Пройдено", "Фторопласт", "15.03.2025",
+                     "Соответствует требованиям ТУ", x=-360, y=-80),
             NodeData(2, "26-130", "200", "160", "Испытание C",
-                     "Не пройдено", "FTT", "20.05.2025", 0, -160),
+                     "Не пройдено", "FTT", "20.05.2025",
+                     "Не соответствует по герметичности", x=0, y=-160),
             NodeData(3, "26-134", "200", "160", "Испытание D",
-                     "В работе", "Фторопласт V2", "", 0, 80),
+                     "В работе", "Фторопласт V2", "", x=0, y=80),
         ]
         for d in demo:
             self._scene.add_node(d)
@@ -954,7 +1072,7 @@ class TestMapWindow(QDialog):
         dialog.setWindowTitle("Добавить испытание")
         dialog.setMinimumSize(600, 580)
         dialog.setStyleSheet("""
-            QDialog { background: #1E2329; }
+            QDialog { background: #343c46; }
             QLabel { color: #90A4AE; font: 11px 'Segoe UI'; background: transparent; }
             QLineEdit {
                 background: #12151A; color: #CBD5E0; font: 12px 'Segoe UI';
@@ -1152,6 +1270,12 @@ class TestMapWindow(QDialog):
         self._scene.add_edge(id1, id2)
         self._save_layout()
 
+        # Первая связь в группе — порождает серию испытаний
+        if self._group_id and not db.get_series_number(self._group_id):
+            from datetime import datetime
+            db.assign_series_number(self._group_id, datetime.now().year)
+        self._update_series_label()
+
     def _on_link_removed(self, id1: int, id2: int):
         db = self._get_db()
         if db is None:
@@ -1174,6 +1298,50 @@ class TestMapWindow(QDialog):
         existing = db.get_map_layout() or {}
         existing.update(new_pos)
         db.save_map_layout(existing)
+
+    def _export_series_report(self):
+        """Формирует PDF «Отчёт по результатам испытаний...» по текущей серии.
+
+        Отчёт — хронология событий серии (одна строка = одно испытание).
+        Данные собираются напрямую из БД (series_report_data), верстаются
+        альбомным PDF (series_report) в фоновом потоке (report_worker)."""
+        db = self._get_db()
+        if db is None:
+            QMessageBox.warning(self, "Ошибка", "База данных недоступна")
+            return
+        if self._group_id is None:
+            QMessageBox.information(self, "Отчёт по серии",
+                                    "Серия не выбрана. Откройте испытание на карте.")
+            return
+
+        series_num = db.get_series_number(self._group_id)
+        if not series_num:
+            QMessageBox.information(
+                self, "Отчёт по серии",
+                "Для этой группы ещё не сформирована серия.\n\n"
+                "Серия появляется, когда между испытаниями добавлена хотя бы одна связь.")
+            return
+
+        try:
+            from series_report_data import collect_series
+            data = collect_series(db, self._group_id)
+        except Exception as e:
+            QMessageBox.critical(self, "Отчёт по серии", f"Не удалось собрать данные серии:\n{e}")
+            return
+
+        if not data or not data.get("rows"):
+            QMessageBox.information(self, "Отчёт по серии", "В серии нет данных для отчёта.")
+            return
+
+        default_name = f"Отчёт_по_серии_{str(series_num).replace(' ', '_')}.pdf"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт по серии", default_name, "PDF файлы (*.pdf)")
+        if not path:
+            return
+
+        from series_report import generate_series_pdf
+        from report_worker import generate_report_async
+        generate_report_async(self, data, path, generate_fn=generate_series_pdf)
 
     def _get_db(self) -> Optional["Database"]:
         """Возвращает объект Database из главного окна (если доступен).
