@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsPathItem,
     QApplication, QFrame, QMessageBox, QGraphicsLineItem,
     QListWidget, QListWidgetItem, QSplitter, QAbstractItemView,
-    QLineEdit, QFileDialog
+    QLineEdit, QFileDialog, QInputDialog, QGraphicsRectItem, QGraphicsSimpleTextItem,
+    QTextEdit, QDialogButtonBox
 )
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal, QPoint
 from PySide6.QtGui import (
@@ -60,7 +61,7 @@ class NodeData:
     def __init__(self, test_id: int, test_number: str, dn: str, pn: str,
                  test_name: str, status: str, construction: str = "",
                  date_end: str = "", result: str = "",
-                 x: float = 0.0, y: float = 0.0):
+                 x: float = 0.0, y: float = 0.0, date_start: str = ""):
         self.test_id      = test_id
         self.test_number  = test_number
         self.dn           = dn
@@ -68,10 +69,32 @@ class NodeData:
         self.test_name    = test_name
         self.status       = status
         self.construction = construction
+        self.date_start   = date_start
         self.date_end     = date_end
         self.result       = result
         self.x            = x
         self.y            = y
+
+
+def _fmt_date(s: str) -> str:
+    """'yyyy-MM-dd' → 'ДД.ММ.ГГГГ'. Иные форматы возвращаем как есть."""
+    if not s:
+        return ""
+    parts = s[:10].split("-")
+    if len(parts) == 3 and all(parts):
+        y, m, d = parts
+        return f"{d}.{m}.{y}"
+    return s
+
+
+def _period_text(data: "NodeData") -> str:
+    """Строка периода для карточки: 'Период: ДД.ММ.ГГГГ - ДД.ММ.ГГГГ'.
+    Пусто, если нет ни начальной, ни конечной даты."""
+    s = _fmt_date(data.date_start)
+    e = _fmt_date(data.date_end)
+    if not (s or e):
+        return ""
+    return f"Период: {s} - {e}"
 
 
 
@@ -98,8 +121,9 @@ def _node_h(data: NodeData) -> float:
         h += 1 + NODE_PAD
         h += _th("Результат", 7) + 3
         h += _th(data.result, 8) + NODE_PAD
-    if data.date_end:
-        h += 1 + 5 + _th(f"Дата окончания: {data.date_end}", 8) + NODE_PAD
+    period = _period_text(data)
+    if period:
+        h += 1 + 5 + _th(period, 8) + NODE_PAD
     else:
         h += 4
     return h
@@ -258,16 +282,16 @@ class NodeItem(QGraphicsItem):
             painter.drawText(rr, WW, d.result)
             y = rr.bottom() + NODE_PAD
 
-        # ── Дата окончания ────────────────────────────────
-        if d.date_end:
+        # ── Период испытания ──────────────────────────────
+        period = _period_text(d)
+        if period:
             painter.setPen(QPen(SEP, 1))
             painter.drawLine(int(x0), int(y), NODE_W - 8, int(y))
             y += 5
             painter.setFont(QFont("Segoe UI", 8))
             painter.setPen(W)
-            dr = painter.boundingRect(QRectF(x0, y, tw, 200),
-                                      WW, f"Дата окончания: {d.date_end}")
-            painter.drawText(dr, WW, f"Дата окончания: {d.date_end}")
+            dr = painter.boundingRect(QRectF(x0, y, tw, 200), WW, period)
+            painter.drawText(dr, WW, period)
 
         # ── Обводка для узлов без связей ─────────────────
         if not self.has_edges:
@@ -558,9 +582,33 @@ class MapView(QGraphicsView):
         self._zoom       = 1.0
         self._panning    = False
         self._pan_origin = QPoint()
+        # Фиксация: когда True — узлы/кластеры не двигаются, любой драг = панорама.
+        self._locked     = False
+        # Бейдж-маркер «Зафиксировано» поверх карты (правый-верхний угол).
+        self._lock_badge = QLabel("🔒 Зафиксировано", self)
+        self._lock_badge.setStyleSheet(
+            "color:#CFE8FF;background:#123A5C;border:1px solid #2A6CA0;"
+            "border-radius:5px;padding:3px 9px;font:bold 10px 'Segoe UI';")
+        self._lock_badge.setVisible(False)
         # Большой scene rect гарантирует, что скроллбары всегда имеют диапазон,
         # иначе при маленьком масштабе пан блокируется (диапазон = 0).
         scene.setSceneRect(QRectF(-5000, -5000, 10000, 10000))
+
+    def set_locked(self, locked: bool):
+        """Вкл/выкл фиксацию вида: показывает бейдж (перемещение элементов
+        отключают сами окна, переставляя флаги/гейты)."""
+        self._locked = bool(locked)
+        self._lock_badge.setVisible(self._locked)
+        self._position_badge()
+
+    def _position_badge(self):
+        b = self._lock_badge
+        b.adjustSize()
+        b.move(max(8, self.viewport().width() - b.width() - 12), 10)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_badge()
 
     def fit_all(self):
         r = self.scene().itemsBoundingRect()
@@ -585,14 +633,18 @@ class MapView(QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            item = self.itemAt(event.pos())
-            if item is None:
-                self._panning = True
-                self._pan_origin = event.pos()
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                event.accept()
-                return
+        btn = event.button()
+        # Средняя кнопка — панорама всегда (по любому месту, даже поверх элемента).
+        # Левая — панорама по пустому месту ИЛИ когда карта зафиксирована.
+        if btn == Qt.MouseButton.MiddleButton or (
+            btn == Qt.MouseButton.LeftButton
+            and (self._locked or self.itemAt(event.pos()) is None)
+        ):
+            self._panning = True
+            self._pan_origin = event.pos()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -608,12 +660,28 @@ class MapView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if self._panning and event.button() == Qt.MouseButton.LeftButton:
+        if self._panning and event.button() in (
+            Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
             self._panning = False
             self.setCursor(Qt.CursorShape.ArrowCursor)
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        # При фиксации левый клик уходит в панораму, но двойной клик по узлу должен
+        # по-прежнему открывать испытание — фиксация блокирует перемещение, не навигацию.
+        if self._locked and event.button() == Qt.MouseButton.LeftButton:
+            self._panning = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            item = self.itemAt(event.pos())
+            while item is not None and not isinstance(item, NodeItem):
+                item = item.parentItem()
+            if isinstance(item, NodeItem):
+                self.scene().sig_open_test.emit(item._nd.test_id)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def drawBackground(self, painter: QPainter, rect: QRectF):
         super().drawBackground(painter, rect)
@@ -636,7 +704,10 @@ class MapView(QGraphicsView):
 class TestMapWindow(QDialog):
 
     def __init__(self, parent=None, focus_id: Optional[int] = None, viewer: bool = False):
-        super().__init__(parent)
+        # Qt-родителя НЕ передаём (super().__init__(None)): иначе окно «owned» и не
+        # получает свою кнопку/миниатюру на панели задач. Логическую ссылку на
+        # главное окно храним отдельно в self._main.
+        super().__init__(None)
         self._main    = parent
         self.focus_id = focus_id
         self._group_id: Optional[int] = None
@@ -644,12 +715,14 @@ class TestMapWindow(QDialog):
 
         self.setWindowTitle("Карта испытаний")
         self.setWindowFlags(
-            Qt.WindowType.Dialog |
+            Qt.WindowType.Window |
+            Qt.WindowType.WindowMinimizeButtonHint |
             Qt.WindowType.WindowMaximizeButtonHint |
             Qt.WindowType.WindowCloseButtonHint
         )
         screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(int(screen.width() * 0.88), int(screen.height() * 0.88))
+        self.resize(int(screen.width() * 0.88), int(screen.height() * 0.88))  # размер при сворачивании
+        self.setWindowState(Qt.WindowState.WindowMaximized)  # открываем на весь экран
 
         self._scene = MapScene()
         self._scene.sig_open_test.connect(self._open_test_view)
@@ -714,18 +787,18 @@ class TestMapWindow(QDialog):
 
         # тулбар
         toolbar = QFrame()
-        toolbar.setFixedHeight(138)
+        toolbar.setFixedHeight(150)
         toolbar.setStyleSheet("background:#16191F;border-bottom:1px solid #2A3040;")
         tb = QVBoxLayout(toolbar)
         tb.setContentsMargins(12, 4, 12, 4)
         tb.setSpacing(4)
 
-        # Строка 0: серия испытаний (центрировано)
+        # Строка 0: серия испытаний (центрировано, крупно)
         self._series_lbl = QLabel("")
-        self._series_lbl.setFixedHeight(22)
+        self._series_lbl.setFixedHeight(32)
         self._series_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._series_lbl.setStyleSheet(
-            "color:#FFD580;font:bold 12px 'Segoe UI';background:transparent;"
+            "color:#FFD580;font:bold 16px 'Segoe UI';background:transparent;"
         )
         tb.addWidget(self._series_lbl)
 
@@ -789,20 +862,45 @@ class TestMapWindow(QDialog):
         btn_reload = mkbtn("↺ Обновить", "Перечитать из БД")
         btn_reload.clicked.connect(lambda: self._load_tree(self.focus_id))
 
+        # Фиксация: узлы не двигаются, любой драг = панорама. Состояние per-map.
+        self._locked = False
+        self._btn_lock = mkbtn("🔒 Фиксация", "Зафиксировать узлы: перетаскивание = панорама", "#3A3A2E")
+        self._btn_lock.setCheckable(True)
+        self._btn_lock.toggled.connect(self._on_toggle_lock)
+
+        self._btn_characteristic = mkbtn("📝 Характеристика", "Характеристика серии — зачем начата (для отчёта по линейке)")
+        self._btn_characteristic.clicked.connect(self._edit_characteristic)
+
         self._btn_series_report = mkbtn("📄 Отчёт по серии",
                                         "Сформировать PDF-отчёт по текущей серии испытаний", "#1A4C2E")
         self._btn_series_report.clicked.connect(self._export_series_report)
 
+        # Линейка: добавить текущую серию в линейку + переход на карту линейки.
+        self._btn_add_family = mkbtn("🔗 В линейку…", "Добавить эту серию в линейку", "#3A2E5C")
+        self._btn_add_family.clicked.connect(self._assign_to_family)
+        self._btn_open_family = mkbtn("▸ Линейка", "Открыть карту линейки", "#2E4C5C")
+        self._btn_open_family.clicked.connect(self._open_family_map)
+        self._btn_open_family.setVisible(False)  # показываем только когда серия в линейке
+
+        # Слева — работа со связями/видом; по центру — кнопка линейки
+        # (видна только одна: «В линейку…» пока серия НЕ в линейке, иначе «▸ Линейка»);
+        # справа — «Отчёт по серии».
         row2.addWidget(self._btn_conn)
         row2.addWidget(self._btn_del_link)
         row2.addWidget(btn_fit)
         row2.addWidget(btn_reload)
-        row2.addWidget(self._btn_series_report)
+        row2.addWidget(self._btn_lock)
         row2.addStretch()
+        row2.addWidget(self._btn_add_family)
+        row2.addWidget(self._btn_open_family)
+        row2.addStretch()
+        row2.addWidget(self._btn_characteristic)
+        row2.addWidget(self._btn_series_report)
 
         if self._viewer:
             for btn in (self._btn_add_test, self._btn_del_test,
-                        self._btn_conn, self._btn_del_link):
+                        self._btn_conn, self._btn_del_link, self._btn_add_family,
+                        self._btn_characteristic):
                 btn.setEnabled(False)
                 btn.setToolTip("Недоступно в режиме просмотра")
         tb.addLayout(row2)
@@ -827,7 +925,7 @@ class TestMapWindow(QDialog):
             ll.addWidget(d)
             ll.addWidget(lb)
         ll.addStretch()
-        hint2 = QLabel("Кол-во = масштаб  |  ЛКМ на пусто = пан  |  Del = удалить связь")
+        hint2 = QLabel("Колесо = масштаб  |  ЛКМ на пусто / СКМ = пан  |  🔒 Фиксация = пан по узлам  |  Del = удалить связь")
         hint2.setStyleSheet("color:#384858;font:9px 'Segoe UI';background:transparent;")
         ll.addWidget(hint2)
         rv.addWidget(leg)
@@ -904,6 +1002,7 @@ class TestMapWindow(QDialog):
                 construction=str(t[6]) if len(t) > 6 and t[6] else "",
                 date_end=str(t[7]) if len(t) > 7 and t[7] else "",
                 result=str(t[8]) if len(t) > 8 and t[8] else "",
+                date_start=str(t[9]) if len(t) > 9 and t[9] else "",
                 x=float(x), y=float(y)
             )
             self._scene.add_node(nd)
@@ -947,6 +1046,141 @@ class TestMapWindow(QDialog):
             db.assign_series_number(self._group_id, datetime.now().year)
 
         self._update_series_label()
+        self._update_family_label()
+        self._restore_lock_state()
+
+    # ── Фиксация карты ────────────────────────────────
+    def _lock_key(self) -> Optional[str]:
+        return f"map_locked_{self._group_id}" if self._group_id is not None else None
+
+    def _restore_lock_state(self):
+        """Восстанавливает сохранённое состояние фиксации для текущей группы."""
+        db = self._get_db()
+        locked = False
+        key = self._lock_key()
+        if db is not None and key is not None:
+            locked = str(db.get_setting(key, "0")) == "1"
+        # Меняем чекбокс без записи в БД (persist=False внутри _apply_lock).
+        self._btn_lock.blockSignals(True)
+        self._btn_lock.setChecked(locked)
+        self._btn_lock.blockSignals(False)
+        self._apply_lock(locked, persist=False)
+
+    def _on_toggle_lock(self, checked: bool):
+        self._apply_lock(checked, persist=True)
+
+    def _apply_lock(self, locked: bool, persist: bool):
+        self._locked = bool(locked)
+        self._view.set_locked(self._locked)
+        # Узлы двигаются только если не зафиксировано и не режим просмотра.
+        movable = (not self._locked) and (not self._viewer)
+        for node in self._scene.nodes.values():
+            node.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, movable)
+        if persist:
+            db = self._get_db()
+            key = self._lock_key()
+            if db is not None and key is not None:
+                db.set_setting(key, "1" if self._locked else "0")
+
+    def _update_family_label(self):
+        """Показывает одну кнопку линейки: если серия УЖЕ в линейке — «▸ Линейка Л-…»
+        (переход), иначе — «🔗 В линейку…» (добавление). Серия входит максимум в одну
+        линейку, поэтому «В линейку» после добавления скрывается."""
+        db = self._get_db()
+        fid = None
+        if db is not None and self._group_id is not None:
+            fid = db.get_family_id_for_group(self._group_id)
+        in_family = fid is not None
+        if in_family:
+            num = db.get_family_number(fid) or "?"
+            self._btn_open_family.setText(f"▸ Линейка {num}")
+        self._btn_open_family.setVisible(in_family)
+        # «В линейку» — только когда серии ещё нет в линейке (и не в режиме просмотра)
+        self._btn_add_family.setVisible(not in_family and not self._viewer)
+
+    def _assign_to_family(self):
+        """Добавляет текущую серию (группу) в линейку: новую или существующую."""
+        db = self._get_db()
+        if db is None or self._group_id is None:
+            QMessageBox.warning(self, "Ошибка", "Нет активной серии")
+            return
+        from datetime import datetime
+        families = db.get_all_families()
+        NEW = "➕ Создать новую линейку"
+        items = [NEW] + [
+            (f["family_number"] + (f" — {f['name']}" if f["name"] else ""))
+            for f in families
+        ]
+        choice, ok = QInputDialog.getItem(
+            self, "В линейку", "Выберите линейку:", items, 0, False)
+        if not ok:
+            return
+        if choice == NEW:
+            name, ok2 = QInputDialog.getText(
+                self, "Новая линейка", "Название (необязательно):")
+            if not ok2:
+                return
+            fid = db.create_family(datetime.now().year, name.strip() or None)
+        else:
+            fid = families[items.index(choice) - 1]["family_id"]
+        db.set_group_family(self._group_id, fid)
+        self._update_family_label()
+        QMessageBox.information(
+            self, "Линейка",
+            f"Серия добавлена в линейку {db.get_family_number(fid)}")
+
+    def _edit_characteristic(self):
+        """Редактирует характеристику серии (зачем начата) — попадёт в отчёт по линейке.
+        Свой диалог с QTextEdit: перенос по словам + вертикальный скролл при длинном
+        тексте (QInputDialog.getMultiLineText не переносил и давал горизонтальный бар)."""
+        db = self._get_db()
+        if db is None or self._group_id is None:
+            QMessageBox.warning(self, "Ошибка", "Нет активной серии")
+            return
+        current = db.get_series_characteristic(self._group_id)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Характеристика серии")
+        dlg.resize(600, 380)
+        lay = QVBoxLayout(dlg)
+        cap = QLabel("Зачем начата серия, ключевые изменения (попадёт в отчёт по линейке):")
+        cap.setWordWrap(True)
+        lay.addWidget(cap)
+        edit = QTextEdit()
+        edit.setAcceptRichText(False)
+        edit.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)  # автоперенос по ширине
+        edit.setPlainText(current)
+        lay.addWidget(edit)
+        bb = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            db.set_series_characteristic(self._group_id, edit.toPlainText())
+
+    def _open_family_map(self):
+        """Открывает карту линейки, в которую входит текущая серия."""
+        db = self._get_db()
+        if db is None or self._group_id is None:
+            return
+        fid = db.get_family_id_for_group(self._group_id)
+        if fid is None:
+            QMessageBox.information(self, "Линейка", "Эта серия не входит в линейку")
+            return
+        dlg = FamilyMapWindow(parent=self, family_id=fid, viewer=self._viewer)
+        if not hasattr(self, '_family_windows'):
+            self._family_windows = []
+        self._family_windows.append(dlg)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(
+            lambda: self._family_windows.remove(dlg) if dlg in self._family_windows else None)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _update_series_label(self):
         """Обновляет строку серии испытаний в заголовке карты."""
@@ -1333,6 +1567,16 @@ class TestMapWindow(QDialog):
             QMessageBox.information(self, "Отчёт по серии", "В серии нет данных для отчёта.")
             return
 
+        # Логотип из встроенных ресурсов (:/logo.png) — байтами в данные отчёта.
+        try:
+            from PySide6.QtCore import QFile, QIODevice
+            f = QFile(":/logo.png")
+            if f.open(QIODevice.OpenModeFlag.ReadOnly):
+                data["logo_bytes"] = bytes(f.readAll().data())
+                f.close()
+        except Exception:
+            pass
+
         default_name = f"Отчёт_по_серии_{str(series_num).replace(' ', '_')}.pdf"
         path, _ = QFileDialog.getSaveFileName(
             self, "Сохранить отчёт по серии", default_name, "PDF файлы (*.pdf)")
@@ -1350,3 +1594,482 @@ class TestMapWindow(QDialog):
         if self._main is not None and hasattr(self._main, 'db'):
             return self._main.db
         return None
+
+
+# ══════════════════════════════════════════════════════════════════
+#  КАРТА ЛИНЕЙКИ (объединение серий)
+# ══════════════════════════════════════════════════════════════════
+class SeriesClusterItem(QGraphicsRectItem):
+    """Штрих-пунктирная рамка вокруг узлов одной серии на карте линейки.
+
+    Двигается как единое целое: перетаскивание рамки сдвигает узлы серии
+    (рёбра внутри серии обновляются автоматически через NodeItem.itemChange),
+    а окно перерисовывает стрелки-прогрессии между сериями. Узлы внутри по
+    отдельности не двигаются (обзорный режим). Собственный pos рамки всегда
+    (0,0) — геометрия задаётся setRect в координатах сцены и пересчитывается
+    из положения узлов."""
+    PAD = 24
+    LABEL_H = 22
+
+    def __init__(self, group_id: int, label: str, node_items: list, window: "FamilyMapWindow"):
+        super().__init__()
+        self.group_id = group_id
+        self._nodes = node_items
+        self._window = window
+        self._drag_from: Optional[QPointF] = None
+        self.setZValue(0)
+        self.setAcceptHoverEvents(True)
+        self._label_item = QGraphicsSimpleTextItem(label, self)
+        f = QFont("Segoe UI", 10)
+        f.setBold(True)
+        self._label_item.setFont(f)
+        self._label_item.setBrush(QBrush(QColor("#FFD580")))
+        self.recompute()
+
+    def node_origin(self) -> Tuple[float, float]:
+        """Левый-верхний угол области узлов (без паддинга) в координатах сцены."""
+        xs = [n.scenePos().x() for n in self._nodes]
+        ys = [n.scenePos().y() for n in self._nodes]
+        return (min(xs) if xs else 0.0, min(ys) if ys else 0.0)
+
+    def recompute(self):
+        """Пересчитывает рамку так, чтобы охватить узлы серии + место под подпись."""
+        if not self._nodes:
+            return
+        rect = None
+        for n in self._nodes:
+            r = n.sceneBoundingRect()
+            rect = QRectF(r) if rect is None else rect.united(r)
+        rect = rect.adjusted(-self.PAD, -self.PAD - self.LABEL_H, self.PAD, self.PAD)
+        self.setRect(rect)
+        self._label_item.setPos(rect.left() + 8, rect.top() + 4)
+
+    def paint(self, painter, option, widget=None):
+        painter.setPen(QPen(QColor("#8FA3C8"), 1.6, Qt.PenStyle.DashDotLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(self.rect(), 10, 10)
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and not self._window._viewer
+                and not getattr(self._window, "_locked", False)):
+            self._drag_from = event.scenePos()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_from is not None:
+            delta = event.scenePos() - self._drag_from
+            self._drag_from = event.scenePos()
+            for n in self._nodes:
+                n.moveBy(delta.x(), delta.y())  # тянет за собой рёбра (itemChange)
+            self.recompute()
+            self._window._update_family_arrows()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_from is not None:
+            self._drag_from = None
+            self._window._save_family_layout()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class FamilyMapWindow(QDialog):
+    """Обзорная карта линейки: каждая серия — кластер узлов в штрих-пунктирной
+    рамке с подписью; между сериями рисуются стрелки-прогрессии. Узлы/связи
+    внутри серий здесь не редактируются (для этого — карта серии). Можно
+    двигать серии, добавлять/убирать серии из линейки, задать название."""
+
+    def __init__(self, parent=None, family_id: Optional[int] = None, viewer: bool = False):
+        # Qt-родителя НЕ передаём — иначе окно «owned» и не получает свою кнопку на
+        # панели задач. Логическую ссылку храним в self._main.
+        super().__init__(None)
+        self._main = parent
+        self._family_id = family_id
+        self._viewer = viewer
+        self._clusters: List[SeriesClusterItem] = []
+        self._arrows: List[QGraphicsPathItem] = []
+
+        self.setWindowTitle("Карта линейки")
+        self.setWindowFlags(
+            Qt.WindowType.Window |
+            Qt.WindowType.WindowMinimizeButtonHint |
+            Qt.WindowType.WindowMaximizeButtonHint |
+            Qt.WindowType.WindowCloseButtonHint
+        )
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(int(screen.width() * 0.88), int(screen.height() * 0.88))  # размер при сворачивании
+        self.setWindowState(Qt.WindowState.WindowMaximized)  # открываем на весь экран
+
+        self._scene = MapScene()
+        self._scene.sig_open_test.connect(self._open_test)
+        self._build_ui()
+        self._load()
+
+    # ── доступ к БД / главному окну ──────────────────
+    def _get_db(self):
+        p = self._main
+        if p is None:
+            return None
+        if hasattr(p, 'db'):
+            return p.db                 # MainWindow
+        if hasattr(p, '_get_db'):
+            return p._get_db()          # TestMapWindow
+        return None
+
+    def _get_main(self):
+        p = self._main
+        while p is not None:
+            if hasattr(p, 'view_test_by_id'):
+                return p
+            p = getattr(p, '_main', None)
+        return None
+
+    # ── UI ───────────────────────────────────────────
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        toolbar = QFrame()
+        toolbar.setFixedHeight(52)
+        toolbar.setStyleSheet("background:#16191F;border-bottom:1px solid #2A3040;")
+        tb = QHBoxLayout(toolbar)
+        tb.setContentsMargins(12, 8, 12, 8)
+        tb.setSpacing(8)
+
+        self._num_lbl = QLabel("Линейка")
+        self._num_lbl.setStyleSheet("color:#FFD580;font:bold 14px 'Segoe UI';background:transparent;")
+        tb.addWidget(self._num_lbl)
+
+        name_cap = QLabel("Название:")
+        name_cap.setStyleSheet("color:#90A4AE;font:12px 'Segoe UI';background:transparent;")
+        tb.addWidget(name_cap)
+        self._name_edit = QLineEdit()
+        self._name_edit.setPlaceholderText("напр. Кран DN100 — сертификация")
+        self._name_edit.setMinimumWidth(560)
+        self._name_edit.setStyleSheet(
+            "QLineEdit{background:#1E2329;color:#E0E0E0;border:1px solid #3D4F60;"
+            "border-radius:5px;padding:4px 8px;font:12px 'Segoe UI';}")
+        self._name_edit.editingFinished.connect(self._on_name_changed)
+        tb.addWidget(self._name_edit)
+        tb.addStretch()
+
+        def mkbtn(text, tip, color="#2A3040"):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setFixedHeight(34)
+            b.setMinimumWidth(120)
+            b.setStyleSheet(
+                f"QPushButton{{background:{color};color:#FFF;border:1px solid #3D4F60;"
+                f"border-radius:6px;padding:0 12px;font:12px 'Segoe UI';}}"
+                f"QPushButton:hover{{background:#3D4F60;}}"
+                f"QPushButton:pressed{{background:#111820;}}")
+            return b
+
+        self._btn_add = mkbtn("➕ Добавить серию", "Добавить серию в линейку", "#1A3A5C")
+        self._btn_add.clicked.connect(self._add_series)
+        self._btn_del = mkbtn("❌ Убрать серию", "Убрать серию из линейки", "#5C1A1A")
+        self._btn_del.clicked.connect(self._remove_series)
+        self._btn_report = mkbtn("📄 Отчёт по линейке",
+                                 "Сформировать PDF-отчёт по линейке испытаний", "#1A4C2E")
+        self._btn_report.clicked.connect(self._export_line_report)
+        btn_fit = mkbtn("🔍 Вписать", "Вписать в экран")
+        btn_fit.clicked.connect(lambda: self._view.fit_all())
+
+        # Фиксация: серии-кластеры не двигаются, любой драг = панорама. Per-map.
+        self._locked = False
+        self._btn_lock = mkbtn("🔒 Фиксация", "Зафиксировать серии: перетаскивание = панорама", "#3A3A2E")
+        self._btn_lock.setCheckable(True)
+        self._btn_lock.toggled.connect(self._on_toggle_lock)
+
+        btn_close = mkbtn("✕ Закрыть", "Закрыть карту", "#5C1A1A")
+        btn_close.clicked.connect(self.close)
+
+        if self._viewer:
+            for b in (self._btn_add, self._btn_del, self._name_edit):
+                b.setEnabled(False)
+            self._btn_add.setToolTip("Недоступно в режиме просмотра")
+
+        for b in (self._btn_add, self._btn_del, self._btn_report, btn_fit, self._btn_lock, btn_close):
+            tb.addWidget(b)
+        root.addWidget(toolbar)
+
+        self._title_lbl = QLabel("")
+        self._title_lbl.setFixedHeight(0)
+
+        self._view = MapView(self._scene)
+        root.addWidget(self._view)
+
+    # ── загрузка ─────────────────────────────────────
+    def _cluster_local_positions(self, member_ids, saved):
+        """Локальные позиции узлов серии: берём раскладку из карты серии (map_layout),
+        нормализуем к нулю; для узлов без сохранённой позиции — вертикальная стопка."""
+        pts = {}
+        for tid in member_ids:
+            p = saved.get(str(tid))
+            pts[tid] = (float(p[0]), float(p[1])) if p else None
+        have = [t for t in member_ids if pts[t] is not None]
+        minx = min(pts[t][0] for t in have) if have else 0.0
+        miny = min(pts[t][1] for t in have) if have else 0.0
+        local = {}
+        stack = 0
+        for tid in member_ids:
+            if pts[tid] is not None:
+                local[tid] = (pts[tid][0] - minx, pts[tid][1] - miny)
+            else:
+                local[tid] = (0.0, stack * 200.0)
+                stack += 1
+        return local
+
+    def _load(self):
+        self._scene.clear()
+        self._scene.nodes.clear()
+        self._scene.edges.clear()
+        self._clusters = []
+        self._arrows = []
+
+        db = self._get_db()
+        if db is None or self._family_id is None:
+            return
+
+        num = db.get_family_number(self._family_id) or "?"
+        self._num_lbl.setText(f"Линейка {num}")
+        self._name_edit.setText(db.get_family_name(self._family_id) or "")
+        self.setWindowTitle(f"Карта линейки {num}")
+
+        member_groups = db.get_family_members(self._family_id)  # порядок прогрессии
+        if not member_groups:
+            self._num_lbl.setText(f"Линейка {num}  —  пока нет серий")
+            return
+
+        all_tests = db.get_all_tests_for_map()
+        tests_map = {t[0]: t for t in all_tests}
+        all_links = db.get_all_links()
+        saved_nodes = db.get_map_layout() or {}
+        fam_layout = self._load_family_layout()
+
+        auto_x = 0.0
+        GAP = 140.0
+        for gid in member_groups:
+            member_ids = [m for m in db.get_group_members(gid) if m in tests_map]
+            if not member_ids:
+                continue
+            local = self._cluster_local_positions(member_ids, saved_nodes)
+            key = str(gid)
+            if key in fam_layout:
+                ox, oy = float(fam_layout[key][0]), float(fam_layout[key][1])
+            else:
+                ox, oy = auto_x, 0.0
+
+            node_items = []
+            for tid in member_ids:
+                lx, ly = local[tid]
+                t = tests_map[tid]
+                nd = NodeData(
+                    test_id=int(tid), test_number=str(t[1]), dn=str(t[2]), pn=str(t[3]),
+                    test_name=str(t[4]), status=str(t[5]),
+                    construction=str(t[6]) if len(t) > 6 and t[6] else "",
+                    date_end=str(t[7]) if len(t) > 7 and t[7] else "",
+                    result=str(t[8]) if len(t) > 8 and t[8] else "",
+                    date_start=str(t[9]) if len(t) > 9 and t[9] else "",
+                    x=ox + lx, y=oy + ly,
+                )
+                item = self._scene.add_node(nd)
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+                node_items.append(item)
+
+            for a, b in all_links:
+                if a in member_ids and b in member_ids:
+                    self._scene.add_edge(a, b)
+
+            series_num = db.get_series_number(gid) or f"группа {gid}"
+            cluster = SeriesClusterItem(gid, f"Серия {series_num}", node_items, self)
+            self._scene.addItem(cluster)
+            self._clusters.append(cluster)
+            auto_x = cluster.rect().right() + GAP
+
+        self._scene._update_orphan_status()
+        # узлы в обзоре не двигаются по отдельности
+        self._scene.viewer_mode = True
+        self._update_family_arrows()
+        self._restore_lock_state()
+        QApplication.processEvents()
+        self._view.fit_all()
+
+    # ── Фиксация карты ────────────────────────────────
+    def _lock_key(self) -> Optional[str]:
+        return f"family_locked_{self._family_id}" if self._family_id is not None else None
+
+    def _restore_lock_state(self):
+        """Восстанавливает сохранённое состояние фиксации для текущей линейки."""
+        db = self._get_db()
+        locked = False
+        key = self._lock_key()
+        if db is not None and key is not None:
+            locked = str(db.get_setting(key, "0")) == "1"
+        self._btn_lock.blockSignals(True)
+        self._btn_lock.setChecked(locked)
+        self._btn_lock.blockSignals(False)
+        self._apply_lock(locked, persist=False)
+
+    def _on_toggle_lock(self, checked: bool):
+        self._apply_lock(checked, persist=True)
+
+    def _apply_lock(self, locked: bool, persist: bool):
+        # Кластеры-серии двигаются гейтом в SeriesClusterItem (проверяет _locked);
+        # здесь достаточно поднять флаг, показать бейдж и сохранить состояние.
+        self._locked = bool(locked)
+        self._view.set_locked(self._locked)
+        if persist:
+            db = self._get_db()
+            key = self._lock_key()
+            if db is not None and key is not None:
+                db.set_setting(key, "1" if self._locked else "0")
+
+    @staticmethod
+    def _rect_edge_point(rect: QRectF, toward: QPointF) -> QPointF:
+        """Точка на ГРАНИЦЕ прямоугольника по направлению к точке toward (из центра)."""
+        cx, cy = rect.center().x(), rect.center().y()
+        dx, dy = toward.x() - cx, toward.y() - cy
+        if dx == 0 and dy == 0:
+            return QPointF(cx, cy)
+        hw, hh = rect.width() / 2, rect.height() / 2
+        if abs(dx) * hh > abs(dy) * hw:
+            sx = hw if dx > 0 else -hw
+            sy = dy * sx / dx
+        else:
+            sy = hh if dy > 0 else -hh
+            sx = dx * sy / dy if dy != 0 else 0.0
+        return QPointF(cx + sx, cy + sy)
+
+    def _update_family_arrows(self):
+        """Перерисовывает стрелки-прогрессии между соседними сериями (граница→граница)."""
+        for a in self._arrows:
+            self._scene.removeItem(a)
+        self._arrows = []
+        for i in range(len(self._clusters) - 1):
+            r1 = self._clusters[i].sceneBoundingRect()
+            r2 = self._clusters[i + 1].sceneBoundingRect()
+            # от границы r1 (в сторону центра r2) до границы r2 (в сторону центра r1)
+            p1 = self._rect_edge_point(r1, r2.center())
+            p2 = self._rect_edge_point(r2, r1.center())
+            path = QPainterPath(p1)
+            path.lineTo(p2)
+            ang = math.atan2(p2.y() - p1.y(), p2.x() - p1.x())
+            for s in (+1, -1):
+                ap = QPointF(p2.x() - 16 * math.cos(ang - s * math.pi / 7),
+                             p2.y() - 16 * math.sin(ang - s * math.pi / 7))
+                path.moveTo(p2)
+                path.lineTo(ap)
+            item = QGraphicsPathItem(path)
+            item.setPen(QPen(QColor("#6FA8DC"), 2.2, Qt.PenStyle.SolidLine,
+                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            item.setZValue(-1)
+            self._scene.addItem(item)
+            self._arrows.append(item)
+
+    # ── раскладка линейки (позиции кластеров) ────────
+    def _load_family_layout(self) -> dict:
+        db = self._get_db()
+        if db is None:
+            return {}
+        raw = db.get_setting(f"family_layout_{self._family_id}")
+        try:
+            return json.loads(raw) if raw else {}
+        except Exception:
+            return {}
+
+    def _save_family_layout(self):
+        db = self._get_db()
+        if db is None:
+            return
+        layout = {str(c.group_id): list(c.node_origin()) for c in self._clusters}
+        db.set_setting(f"family_layout_{self._family_id}", json.dumps(layout))
+
+    # ── действия ─────────────────────────────────────
+    def _on_name_changed(self):
+        db = self._get_db()
+        if db is not None and self._family_id is not None:
+            db.set_family_name(self._family_id, self._name_edit.text().strip() or None)
+
+    def _add_series(self):
+        db = self._get_db()
+        if db is None or self._viewer:
+            return
+        current = set(db.get_family_members(self._family_id))
+        cand = [s for s in db.get_all_series() if s["group_id"] not in current]
+        if not cand:
+            QMessageBox.information(self, "Добавить серию",
+                                    "Нет доступных серий для добавления.")
+            return
+        items = [str(s["series_number"]) for s in cand]
+        choice, ok = QInputDialog.getItem(self, "Добавить серию", "Серия:", items, 0, False)
+        if not ok:
+            return
+        gid = cand[items.index(choice)]["group_id"]
+        db.set_group_family(gid, self._family_id)
+        self._load()
+
+    def _remove_series(self):
+        db = self._get_db()
+        if db is None or self._viewer:
+            return
+        members = db.get_family_members(self._family_id)
+        if not members:
+            QMessageBox.information(self, "Убрать серию", "В линейке нет серий.")
+            return
+        items = [str(db.get_series_number(g) or f"группа {g}") for g in members]
+        choice, ok = QInputDialog.getItem(self, "Убрать серию", "Серия:", items, 0, False)
+        if not ok:
+            return
+        gid = members[items.index(choice)]
+        db.set_group_family(gid, None)
+        self._load()
+
+    def _export_line_report(self):
+        """Формирует PDF «Отчёт по линейке испытаний» (в фоне)."""
+        db = self._get_db()
+        if db is None or self._family_id is None:
+            QMessageBox.warning(self, "Ошибка", "База данных недоступна")
+            return
+        try:
+            from line_report_data import collect_line
+            data = collect_line(db, self._family_id)
+        except Exception as e:
+            QMessageBox.critical(self, "Отчёт по линейке", f"Не удалось собрать данные:\n{e}")
+            return
+        if not data or not data.get("series"):
+            QMessageBox.information(self, "Отчёт по линейке",
+                                    "В линейке нет серий с данными для отчёта.")
+            return
+        # Логотип из встроенных ресурсов (:/logo.png) — байтами в данные отчёта.
+        try:
+            from PySide6.QtCore import QFile, QIODevice
+            f = QFile(":/logo.png")
+            if f.open(QIODevice.OpenModeFlag.ReadOnly):
+                data["logo_bytes"] = bytes(f.readAll().data())
+                f.close()
+        except Exception:
+            pass
+
+        default_name = f"Отчёт_по_линейке_{str(data['family_number']).replace(' ', '_')}.pdf"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт по линейке", default_name, "PDF файлы (*.pdf)")
+        if not path:
+            return
+
+        from line_report import generate_line_pdf
+        from report_worker import generate_report_async
+        generate_report_async(self, data, path, generate_fn=generate_line_pdf)
+
+    def _open_test(self, test_id: int):
+        main = self._get_main()
+        if main is not None and hasattr(main, 'view_test_by_id'):
+            main.view_test_by_id(test_id)

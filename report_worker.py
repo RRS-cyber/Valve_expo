@@ -127,26 +127,34 @@ def generate_report_async(parent, data: dict, output_path: str, on_finished=None
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
 
-    def _cleanup():
-        thread.quit()
-        thread.wait()
+    # ВАЖНО про потоки:
+    #  • progress.show_done/show_error — методы QObject, живущего в GUI-потоке,
+    #    поэтому сигнал из рабочего потока доставляется очередным вызовом (в
+    #    GUI-потоке). Так таймер индикатора останавливается в своём потоке
+    #    (раньше было «killTimer: Timers cannot be stopped from another thread»).
+    #  • НЕ вызываем thread.wait() из обработчика finished — он выполняется в
+    #    рабочем потоке, и поток ждал бы сам себя («QThread::wait: Thread tried
+    #    to wait on itself»). Завершение — через quit()/deleteLater
+    #    (потокобезопасны).
+    worker.finished.connect(progress.show_done)
+    worker.failed.connect(progress.show_error)
+    worker.finished.connect(thread.quit)
+    worker.failed.connect(thread.quit)
+    worker.finished.connect(worker.deleteLater)
+    worker.failed.connect(worker.deleteLater)
+    thread.finished.connect(thread.deleteLater)
+
+    if on_finished:
+        worker.finished.connect(on_finished)
+    if on_failed:
+        worker.failed.connect(on_failed)
+
+    def _clear_refs():
+        # Просто отпускаем python-ссылки (безопасно из любого потока); сами
+        # объекты удалит Qt через deleteLater.
         parent._report_thread = None
         parent._report_worker = None
-
-    def _on_finished(path: str):
-        progress.show_done(path)
-        _cleanup()
-        if on_finished:
-            on_finished(path)
-
-    def _on_failed(message: str):
-        progress.show_error(message)
-        _cleanup()
-        if on_failed:
-            on_failed(message)
-
-    worker.finished.connect(_on_finished)
-    worker.failed.connect(_on_failed)
+    thread.finished.connect(_clear_refs)
 
     # Держим ссылки на поток/воркер на самом окне — без этого Python может
     # собрать их как мусор до завершения потока (QThread это не любит).

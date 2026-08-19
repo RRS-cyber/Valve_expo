@@ -3,6 +3,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtSql import QSqlQuery
 from PySide6.QtCore import Qt
 from ui.login_window_ui import Ui_LoginWindow
+import resources_rc  # noqa: F401 — регистрирует встроенные ресурсы :/...
 from Styles import AppStyle  # Подключение стиля
 import bcrypt  # Для хэшей
 import os
@@ -29,21 +30,19 @@ class LoginWindow(QDialog, Ui_LoginWindow):
             self.comboBoxFIO.addItem(query.value(0))
 
         # === ЛОГОТИП С ПРОПОРЦИЯМИ ===
-        logo_path = os.path.join(os.path.dirname(__file__), "logo.png")
-        if os.path.exists(logo_path):
-            pixmap = QPixmap(logo_path)
-            if not pixmap.isNull():
-                # Масштабируем до 120x120, сохраняя пропорции
-                scaled_pixmap = pixmap.scaled(
-                    100, 100,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
-                self.labelLogo.setPixmap(scaled_pixmap)
-            else:
-                self.labelLogo.setText("Ошибка загрузки")
+        # Логотип берётся из встроенных ресурсов (:/logo.png) — работает при любом
+        # рабочем каталоге и в собранном .exe. isNull() покрывает и случай "не найден".
+        pixmap = QPixmap(":/logo.png")
+        if not pixmap.isNull():
+            # Масштабируем до 100x100, сохраняя пропорции
+            scaled_pixmap = pixmap.scaled(
+                100, 100,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            self.labelLogo.setPixmap(scaled_pixmap)
         else:
-            self.labelLogo.setText("logo.png не найден")
+            self.labelLogo.setText("Ошибка загрузки логотипа")
 
         self.btnLogin.clicked.connect(self.login)  # Вход
         self.btnViewMode.clicked.connect(self.view_mode)  # Просмотр

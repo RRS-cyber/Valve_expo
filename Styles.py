@@ -2,6 +2,12 @@ import sys
 from PySide6.QtGui import QFont, QPalette, QColor
 from PySide6.QtWidgets import QApplication
 
+try:
+    from debug_log import log
+except Exception:  # debug_log не обязателен для работы приложения
+    def log(msg):  # type: ignore
+        pass
+
 
 class AppStyle:
     """Единый источник оформления программы (цвета, шрифты, размеры, QSS).
@@ -202,9 +208,12 @@ class AppStyle:
         # ручного переключения темы пользователем — реальный баг, который был.
         # Пропускаем только окна с property("themeLocked") — они всегда светлые
         # (например AnalyticsWindow) и сами отвечают за своё оформление.
-        for w in app.topLevelWidgets():
+        windows = app.topLevelWidgets()
+        log(f"apply_theme({name}): окон для перекраски = {len(windows)}")
+        for i, w in enumerate(windows):
             if w.property("themeLocked"):
                 continue
+            log(f"  [{i}] перекраска {type(w).__name__} '{w.objectName()}'")
             if w.styleSheet():
                 w.setStyleSheet(qss)
             w.setFont(QFont(cls.FONT_FAMILY, cls.FONT_SIZE_BASE))
@@ -214,6 +223,7 @@ class AppStyle:
                 st.polish(w)
             w.update()
             cls.apply_native_titlebar(w)   # системный заголовок — тоже под тему
+        log(f"apply_theme({name}): готово")
 
     @staticmethod
     def global_stylesheet() -> str:

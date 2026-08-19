@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, QSortFilterProxyModel, QRegularExpression
 from PySide6.QtGui import QIcon
 from PySide6.QtSql import QSqlQuery
 from datetime import datetime
+import resources_rc  # noqa: F401 — регистрирует встроенные ресурсы :/... (на случай отдельного запуска)
 # pandas — тяжёлый импорт, подключается лениво внутри метода экспорта в Excel
 
 
@@ -95,30 +96,30 @@ class EquipmentCatalogDialog(QDialog):
 
         # Кнопка "Добавить"
         self.ui.btnAdd.setText(" Добавить")
-        self.ui.btnAdd.setIcon(QIcon("icons/plus.png"))
+        self.ui.btnAdd.setIcon(QIcon(":/icons/plus.png"))
         self.ui.btnAdd.clicked.connect(self.add_empty_row) # Подключаем действие
         
         # Кнопка "Удалить"
         self.ui.btnDelete.setText(" Удалить")
-        self.ui.btnDelete.setIcon(QIcon("icons/trash.png"))
+        self.ui.btnDelete.setIcon(QIcon(":/icons/trash.png"))
         #self.ui.btnDelete.setIcon(QIcon.fromTheme("edit-delete"))
         self.ui.btnDelete.clicked.connect(self.delete_selected_row) # Подключаем действие
 
         # Кнопка "Закрыть"
         self.ui.btnClose.setText(" Закрыть")
-        self.ui.btnClose.setIcon(QIcon("icons/cross.png"))
+        self.ui.btnClose.setIcon(QIcon(":/icons/cross.png"))
         #self.ui.btnClose.setIcon(QIcon.fromTheme("window-close"))
         self.ui.btnClose.clicked.connect(self.reject) # Подключаем действие
 
         # Кнопка "Обновить"
         self.ui.btnRefresh.setText(" Обновить")
-        self.ui.btnRefresh.setIcon(QIcon("icons/refresh.png"))
+        self.ui.btnRefresh.setIcon(QIcon(":/icons/refresh.png"))
         #self.ui.btnRefresh.setIcon(QIcon.fromTheme("view-refresh"))
         self.ui.btnRefresh.clicked.connect(self.load_data) # Подключаем действие 
 
         # Кнопка "Экспорт в Excel"
         self.ui.btnExport.setText(" Экспорт в Excel")
-        self.ui.btnExport.setIcon(QIcon("icons/export_excel.png"))
+        self.ui.btnExport.setIcon(QIcon(":/icons/export_excel.png"))
         # self.ui.btnExport.setIcon(QIcon.fromTheme("document-save"))
         self.ui.btnExport.clicked.connect(self.export_to_excel) # Подключаем действие          
         
@@ -151,8 +152,8 @@ class EquipmentCatalogDialog(QDialog):
 
         query = QSqlQuery(self.main_window.db.db)
         query.exec("""
-            SELECT designation, name, code_1c, location, quantity 
-            FROM equipment 
+            SELECT designation, name, code_1c, location, quantity
+            FROM equipment_catalog
             ORDER BY name
         """)
 
@@ -253,7 +254,7 @@ class EquipmentCatalogDialog(QDialog):
 
             if designation:
                 q = QSqlQuery(db)
-                q.prepare("DELETE FROM equipment WHERE designation = ?")
+                q.prepare("DELETE FROM equipment_catalog WHERE designation = ?")
                 q.addBindValue(designation)
                 if q.exec():
                     success_count += 1
@@ -312,15 +313,15 @@ class EquipmentCatalogDialog(QDialog):
 
         q = QSqlQuery(self.main_window.db.db)
 
-        q.prepare("SELECT COUNT(*) FROM equipment WHERE designation = ?")
+        q.prepare("SELECT COUNT(*) FROM equipment_catalog WHERE designation = ?")
         q.addBindValue(designation)
         q.exec()
         exists = q.next() and q.value(0) > 0
 
         try:
             if exists:
-                q.prepare("""UPDATE equipment 
-                             SET name=?, code_1c=?, location=?, quantity=? 
+                q.prepare("""UPDATE equipment_catalog
+                             SET name=?, code_1c=?, location=?, quantity=?
                              WHERE designation=?""")
                 q.addBindValue(values[1])
                 q.addBindValue(values[2])
@@ -328,7 +329,7 @@ class EquipmentCatalogDialog(QDialog):
                 q.addBindValue(values[4])
                 q.addBindValue(designation)
             else:
-                q.prepare("""INSERT INTO equipment 
+                q.prepare("""INSERT INTO equipment_catalog
                              (designation, name, code_1c, location, quantity)
                              VALUES (?, ?, ?, ?, ?)""")
                 q.addBindValue(designation)

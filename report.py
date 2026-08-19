@@ -17,9 +17,11 @@
 #      (canvas.roundRect). Сам ReportLab круглых углов не умеет — все
 #      "плашки"/"пилюли" в отчёте построены через этот класс.
 #
-#   2. _FullBleedHeader — синяя шапка первой страницы "во весь лист": обычный
-#      flowable живёт внутри полей документа, а этому мы разрешаем рисовать
-#      фон ЗА пределами полей (до самого края бумаги), контр-транслируя холст.
+#   2. Строгая белая шапка первой страницы: логотип + организация слева, итог-
+#      статус словом справа, крупный графитовый заголовок, линия-разделитель и
+#      штамп-реквизиты на светло-сером фоне (см. _build_elements). Прежняя синяя
+#      full-bleed шапка (_FullBleedHeader) сохранена в файле, но НЕ используется —
+#      исходная «форма №1» целиком лежит в report_form1.py.
 #
 #   3. Число страниц ("Всего листов: N") нужно знать ДО того, как страница
 #      с этой надписью будет напечатана — а ReportLab узнаёт итоговое число
@@ -105,6 +107,26 @@ STATUS_PALE_HEX = {
 }
 STATUS_COLORS = {k: colors.HexColor(v) for k, v in STATUS_HEX.items()}
 
+# ── Палитра НОВОЙ (строгой) формы протокола ──────────────────────────────────
+# Один сдержанный графитовый акцент для заголовка/номеров разделов/линий; цвет
+# остаётся только у статусов. Отдельные константы (не C_HEADER_*/C_BADGE_*),
+# чтобы не задеть отчёты по серии/линейке, которые импортируют старые цвета.
+C_ACCENT = colors.HexColor('#26313B')        # графит — заголовки, номера, штамп
+C_ACCENT_BG = colors.HexColor('#EEF0F2')     # нейтральный светло-серый фон плашек
+C_DIVIDER = colors.HexColor('#C9CFD6')       # тонкие линии-разделители
+
+# Глифы статуса для сводной таблицы (лаконичные, вместо цветных «карточек»).
+STATUS_GLYPH = {
+    'Пройдено': '✓',
+    'Проводилось': '✓',
+    'Не пройдено': '✕',
+    'Не проводилось': '—',
+}
+
+
+def _status_glyph(text: str) -> str:
+    return STATUS_GLYPH.get((text or '').strip(), '—')
+
 
 def _status_hex(text: str) -> str:
     return STATUS_HEX.get((text or '').strip(), STATUS_HEX['Не проводилось'])
@@ -131,16 +153,37 @@ def _build_styles():
         # 'plain' — короткие однострочные подписи вида "Затвор: ...", без отступа
         # и без выключки (это не абзацы, а строки-значения).
         'plain': ParagraphStyle('plain', parent=base_font),
-        'title': ParagraphStyle('title', parent=base_font, fontName=FONT_BOLD, fontSize=16,
-                                 leading=19, textColor=colors.white),
+        # Название испытания — обычным начертанием (не жирным), уменьшено (было 16),
+        # чтобы не спорить с «ПРОТОКОЛ ИСПЫТАНИЯ» и логотипом.
+        'title': ParagraphStyle('title', parent=base_font, fontName=FONT, fontSize=13,
+                                 leading=16, textColor=C_ACCENT),
+        # Надзаголовок-«eyebrow» над названием («ПРОТОКОЛ ИСПЫТАНИЯ») — увеличен и
+        # разрежен, это главный титул страницы.
+        'eyebrow': ParagraphStyle('eyebrow', parent=base_font, fontName=FONT_BOLD, fontSize=11.5,
+                                   leading=14, textColor=C_ACCENT),
         'org': ParagraphStyle('org', parent=base_font, fontName=FONT_BOLD, fontSize=10,
-                               textColor=colors.white),
+                               textColor=C_ACCENT),
         'badge': ParagraphStyle('badge', parent=base_font, fontName=FONT_BOLD, fontSize=10,
                                  textColor=colors.white, alignment=TA_CENTER),
-        'h2': ParagraphStyle('h2', parent=base_font, fontName=FONT_BOLD, fontSize=12.5, leading=15,
-                              textColor=C_TEXT),
-        'h2_num': ParagraphStyle('h2_num', parent=base_font, fontName=FONT_BOLD, fontSize=9,
-                                  leading=9, textColor=C_BADGE_TEXT, alignment=TA_CENTER),
+        # Штамп-реквизиты в шапке (на белом): мелкая серая подпись + тёмное значение.
+        'meta_label': ParagraphStyle('meta_label', parent=base_font, fontSize=6.8, leading=9,
+                                      textColor=C_LABEL),
+        'meta_value': ParagraphStyle('meta_value', parent=base_font, fontName=FONT_BOLD, fontSize=9,
+                                      leading=12, textColor=C_TEXT),
+        # Сводная таблица результата контроля.
+        'result_head': ParagraphStyle('result_head', parent=base_font, fontName=FONT_BOLD, fontSize=8.5,
+                                       leading=11, textColor=colors.white, alignment=TA_LEFT),
+        'result_label': ParagraphStyle('result_label', parent=base_font, fontSize=9, leading=12,
+                                        textColor=C_TEXT),
+        'result_status': ParagraphStyle('result_status', parent=base_font, fontName=FONT_BOLD,
+                                         fontSize=9, leading=12, alignment=TA_LEFT),
+        # Заголовок раздела — мягче: меньше кегль и более светлый графит, чтобы
+        # не перетягивать внимание (было 12.5 / насыщенный графит).
+        'h2': ParagraphStyle('h2', parent=base_font, fontName=FONT_BOLD, fontSize=11, leading=14,
+                              textColor=colors.HexColor('#3D4A56')),
+        # Номер раздела — графит на светлом фоне (было белый на тёмном квадрате).
+        'h2_num': ParagraphStyle('h2_num', parent=base_font, fontName=FONT_BOLD, fontSize=8.5,
+                                  leading=9, textColor=C_ACCENT, alignment=TA_CENTER),
         'label': ParagraphStyle('label', parent=base_font, fontSize=7, leading=9, textColor=C_LABEL),
         'value': ParagraphStyle('value', parent=base_font, fontName=FONT_VALUE, fontSize=10.5, leading=13),
         'navy_label': ParagraphStyle('navy_label', parent=base_font, fontSize=6.8, leading=9,
@@ -292,7 +335,7 @@ class _FullBleedHeader(Flowable):
 # ─────────────────────────────────────────────────────────────────────────────
 # НУМЕРАЦИЯ СТРАНИЦ ("Лист N / M" в нижнем колонтитуле, кроме 1-й страницы)
 # ─────────────────────────────────────────────────────────────────────────────
-def _make_numbered_canvas(page_count_holder=None):
+def _make_numbered_canvas(page_count_holder=None, footer_left: str = ""):
     """Возвращает класс canvas. Классический приём: итоговое число страниц
     известно только в save(), поэтому каждая страница сохраняется как снимок
     состояния canvas, а номер дорисовывается уже post-factum. Первая страница
@@ -313,9 +356,11 @@ def _make_numbered_canvas(page_count_holder=None):
                 page_count_holder['total'] = total
             for state in self._saved_pages:
                 self.__dict__.update(state)
+                self.setFont(FONT, 8)
+                self.setFillColor(C_LABEL)
+                if footer_left:
+                    self.drawString(14 * mm, 10 * mm, footer_left)
                 if self._pageNumber > 1:
-                    self.setFont(FONT, 8)
-                    self.setFillColor(C_LABEL)
                     self.drawRightString(A4[0] - 14 * mm, 10 * mm,
                                           f"Лист {self._pageNumber} / {total}")
                 reportlab_canvas.Canvas.showPage(self)
@@ -328,8 +373,9 @@ def _make_numbered_canvas(page_count_holder=None):
 # ПЕРЕИСПОЛЬЗУЕМЫЕ БЛОКИ МАКЕТА
 # ─────────────────────────────────────────────────────────────────────────────
 def _meta_cell(styles, label: str, value: str):
-    """Содержимое одной ячейки таблицы шапки: мелкая подпись + жирное значение."""
-    return [Paragraph(label.upper(), styles['navy_label']), Paragraph(value or '—', styles['navy_value'])]
+    """Содержимое одной ячейки штампа-реквизитов шапки: мелкая серая подпись +
+    тёмное жирное значение (на светлом фоне новой строгой формы)."""
+    return [Paragraph(label.upper(), styles['meta_label']), Paragraph(value or '—', styles['meta_value'])]
 
 
 def _param_box(styles, label: str, value: str, width):
@@ -341,7 +387,7 @@ def _param_box(styles, label: str, value: str, width):
         colWidths=[width] if width else None,
     )
     box.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, -1), C_BADGE_BG),
+        ('BACKGROUND', (0, 0), (-1, -1), C_ACCENT_BG),
         ('LEFTPADDING', (0, 0), (-1, -1), 8),
         ('RIGHTPADDING', (0, 0), (-1, -1), 8),
         ('TOPPADDING', (0, 0), (0, 0), 6),
@@ -463,15 +509,16 @@ def _section_heading(styles, number: int, title: str, page_width, right_status_t
     вызов .wrap() на уже готовом объекте ломает его последующую раскладку
     внутри таблицы (см. аналогичный комментарий в _seal_stage_block)."""
     badge = RoundedTable([[Paragraph(str(number), styles['h2_num'])]],
-                          colWidths=[18], rowHeights=[18], radius=4, bg=C_BADGE_BG)
+                          colWidths=[15], rowHeights=[15], radius=3, bg=C_ACCENT_BG,
+                          border=C_DIVIDER, border_width=0.6)
     badge.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
         ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
     ]))
     heading = Paragraph(f"<b>{title}</b>", styles['h2'])
-    text_w = pdfmetrics.stringWidth(title, FONT_BOLD, 12.5) + 12
-    line = _HLine(C_BADGE_BG, thickness=1.4, row_height=18)
+    text_w = pdfmetrics.stringWidth(title, FONT_BOLD, 11) + 12
+    line = _HLine(C_DIVIDER, thickness=0.8, row_height=15)
 
     row_items = [badge, heading, line]
     col_widths = [24, text_w, None]
@@ -541,13 +588,13 @@ def _simple_table(styles, header_row: list, body_rows: list, col_widths=None,
         data.append(cells)
 
     cmds = [
-        ('BACKGROUND', (0, 0), (-1, 0), C_BADGE_BG),
+        ('BACKGROUND', (0, 0), (-1, 0), C_ACCENT_BG),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('TOPPADDING', (0, 0), (-1, -1), 6), ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
         ('LEFTPADDING', (0, 0), (-1, -1), 8), ('RIGHTPADDING', (0, 0), (-1, -1), 8),
     ]
     if not rounded:
-        cmds.append(('LINEBELOW', (0, 0), (-1, 0), 1, C_BADGE_TEXT))
+        cmds.append(('LINEBELOW', (0, 0), (-1, 0), 1, C_ACCENT))
         for r in range(1, len(data)):
             cmds.append(('LINEBELOW', (0, r), (-1, r), 0.4, C_BORDER))
         t = Table(data, colWidths=col_widths, repeatRows=1)
@@ -574,7 +621,7 @@ def _seal_stage_block(styles, title: str, stage: dict, page_width):
         row = RoundedTable(
             [[Paragraph(f"<b>{title}</b>", styles['stage_title']),
               Paragraph("не проводился", styles['muted_italic'])]],
-            colWidths=[page_width * 0.5, page_width * 0.5], radius=6, bg=C_BADGE_BG,
+            colWidths=[page_width * 0.5, page_width * 0.5], radius=6, bg=C_ACCENT_BG,
         )
         row.setStyle(TableStyle([
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -641,7 +688,7 @@ def _seal_stage_block(styles, title: str, stage: dict, page_width):
         colWidths=[page_width], radius=8, bg=colors.white, border=C_BORDER, border_width=0.6,
     )
     outer.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (0, 0), C_BADGE_BG),
+        ('BACKGROUND', (0, 0), (0, 0), C_ACCENT_BG),
         ('LEFTPADDING', (0, 0), (-1, -1), 10), ('RIGHTPADDING', (0, 0), (-1, -1), 10),
         ('TOPPADDING', (0, 0), (0, 0), 8), ('BOTTOMPADDING', (0, 0), (0, 0), 8),
         ('TOPPADDING', (0, 1), (0, 1), 8), ('BOTTOMPADDING', (0, 1), (0, 1), 8),
@@ -673,7 +720,125 @@ def _render(data: dict, styles: dict, output, total_pages_text: str, page_count_
     )
     page_width = A4[0] - doc.leftMargin - doc.rightMargin
     E = _build_elements(data, styles, page_width, doc.leftMargin, doc.topMargin, total_pages_text)
-    doc.build(E, canvasmaker=_make_numbered_canvas(page_count_holder))
+    h = data['header']
+    footer_left = (f"Протокол № {h['protocol_num']} · DN {h['dn']}  PN {h['pn']} · "
+                   f"сформирован автоматически из карты испытания")
+    doc.build(E, canvasmaker=_make_numbered_canvas(page_count_holder, footer_left=footer_left))
+
+
+def _logo_flowable(data: dict, size_mm: float = 10.0):
+    """Логотип компании для строгой шапки. Сначала пробуем байты из data
+    ('logo_bytes', ресурс :/logo.png — работает и в собранном .exe), иначе —
+    файл logo.png рядом с исходником; иначе None."""
+    raw = data.get('logo_bytes')
+    try:
+        if raw:
+            return Image(io.BytesIO(raw), width=size_mm * mm, height=size_mm * mm)
+    except Exception:
+        pass
+    try:
+        disk = os.path.join(os.path.dirname(__file__), 'logo.png')
+        if os.path.exists(disk):
+            return Image(disk, width=size_mm * mm, height=size_mm * mm)
+    except Exception:
+        pass
+    return None
+
+
+def _result_summary_table(styles, cards: dict, page_width):
+    """Строгая сводная таблица «Сводный результат контроля» (замена цветных
+    карточек статуса): вид контроля → глиф + статус словом. Цвет — только у
+    статуса; всё остальное графит/серое."""
+    defs = [
+        ("Герметичность — входной контроль", cards.get('input')),
+        ("Герметичность — промежуточный контроль", cards.get('intermediate')),
+        ("Герметичность — контроль после испытания", cards.get('output')),
+        ("Ресурс (количество циклов)", cards.get('resource')),
+        ("Функционирование — момент кручения", cards.get('functioning')),
+    ]
+    head = Paragraph("СВОДНЫЙ РЕЗУЛЬТАТ КОНТРОЛЯ", styles['result_head'])
+    rows = [[head, '']]
+    for label, status in defs:
+        st = (status or 'Не проводилось').strip()
+        hexc = _status_hex(st)
+        glyph = _status_glyph(st)
+        status_par = Paragraph(
+            f'<font color="{hexc}">{glyph}&nbsp;&nbsp;{st}</font>', styles['result_status'])
+        rows.append([Paragraph(label, styles['result_label']), status_par])
+
+    label_w = page_width * 0.62
+    t = Table(rows, colWidths=[label_w, page_width - label_w])
+    style = [
+        ('SPAN', (0, 0), (1, 0)),
+        ('BACKGROUND', (0, 0), (1, 0), C_ACCENT),          # шапка таблицы — графит
+        ('BOX', (0, 0), (-1, -1), 0.8, C_DIVIDER),
+        ('INNERGRID', (0, 1), (-1, -1), 0.5, C_DIVIDER),
+        ('LINEBELOW', (0, 0), (-1, 0), 0.8, C_ACCENT),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 9), ('RIGHTPADDING', (0, 0), (-1, -1), 9),
+        ('TOPPADDING', (0, 0), (-1, 0), 5), ('BOTTOMPADDING', (0, 0), (-1, 0), 5),
+        ('TOPPADDING', (0, 1), (-1, -1), 4), ('BOTTOMPADDING', (0, 1), (-1, -1), 4),
+    ]
+    # Лёгкая зебра по строкам данных для читаемости.
+    for i in range(1, len(rows)):
+        if i % 2 == 0:
+            style.append(('BACKGROUND', (0, i), (-1, i), colors.Color(0, 0, 0, alpha=0.02)))
+    t.setStyle(TableStyle(style))
+    return t
+
+
+def _prose_flow(styles, text: str, style_key: str = 'prose'):
+    """Многострочный текст из окна программы: каждый Enter (перевод строки) →
+    отдельный абзац с красной строкой, пустая строка (двойной Enter) → интервал.
+    Иначе reportlab схлопывает переводы строк в пробелы и текст читается сплошняком."""
+    text = (text or '').strip()
+    if not text:
+        return [Paragraph('—', styles[style_key])]
+    flows = []
+    for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        s = line.strip()
+        if s:
+            flows.append(Paragraph(s, styles[style_key]))
+        else:
+            flows.append(Spacer(1, 2 * mm))
+    return flows
+
+
+def _param_table(styles, pairs: list, page_width):
+    """Строгая таблица «Параметры и условия» (замена карточек): пары
+    «параметр → значение» по две в строке, тонкая сетка, без заливок."""
+    # Раскладываем плоский список пар по 2 в строку (4 колонки: подпись|значение).
+    # Непарный последний параметр (модель привода) занимает строку целиком —
+    # его значение растягивается на 3 колонки (SPAN).
+    rows = []
+    span_cmds = []
+    for i in range(0, len(pairs), 2):
+        left = pairs[i]
+        if i + 1 < len(pairs):
+            right = pairs[i + 1]
+            rows.append([
+                Paragraph(left[0].upper(), styles['meta_label']),
+                Paragraph(left[1] or '—', styles['meta_value']),
+                Paragraph(right[0].upper(), styles['meta_label']),
+                Paragraph(right[1] or '—', styles['meta_value']),
+            ])
+        else:
+            r = len(rows)
+            rows.append([
+                Paragraph(left[0].upper(), styles['meta_label']),
+                Paragraph(left[1] or '—', styles['meta_value']),
+                '', '',
+            ])
+            span_cmds.append(('SPAN', (1, r), (3, r)))   # значение — на 3 колонки
+    lw, vw = page_width * 0.19, page_width * 0.31
+    t = Table(rows, colWidths=[lw, vw, lw, vw])
+    t.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, C_DIVIDER),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 8), ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+        ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ] + span_cmds))
+    return t
 
 
 def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margin, total_pages_text: str) -> list:
@@ -695,31 +860,41 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
         else:
             E.extend(heading_flow)
 
-    # === СИНЯЯ ШАПКА (только 1-я страница, "во весь лист") ===
-    status_text = (header['status'] or '').upper()
-    # Ширина бейджа считается по тексту (иначе RoundedTable без colWidths
-    # растягивается на всю колонку — короткое слово в непомерно длинной пилюле).
-    badge_w = pdfmetrics.stringWidth(status_text or '—', FONT_BOLD, 10) + 20
-    badge = RoundedTable([[Paragraph(status_text, styles['badge'])]],
-                          colWidths=[badge_w], radius=4, bg=_status_color(header['status']))
-    badge.setStyle(TableStyle([
-        ('LEFTPADDING', (0, 0), (-1, -1), 10), ('RIGHTPADDING', (0, 0), (-1, -1), 10),
-        ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
-    ]))
-    badge.hAlign = 'RIGHT'
-    # Контент шапки выровнен по ширине текста разделов (фон — full-bleed до
-    # края листа, поэтому 14мм поля документа сами дают отступ от синего края).
-    navy_content_width = page_width
-    status_row = Table(
-        [[Paragraph(header['org_name'], styles['org']), badge]],
-        colWidths=[navy_content_width * 0.65, navy_content_width * 0.35],
-    )
-    status_row.setStyle(TableStyle([
+    # === СТРОГАЯ БЕЛАЯ ШАПКА (1-я страница) ===
+    # Слева логотип + организация; справа — итоговый статус протокола словом
+    # (цвет — единственный сигнал). Ниже — крупный графитовый заголовок,
+    # линия-разделитель и штамп-реквизиты на светло-сером фоне.
+    status_text = (header['status'] or '—').strip()
+    status_par = Paragraph(
+        f'<font color="{_status_hex(status_text)}">{status_text}</font>',
+        ParagraphStyle('hdr_status', parent=styles['meta_value'], fontSize=11, alignment=TA_RIGHT))
+
+    logo = _logo_flowable(data)
+    if logo is not None:
+        org_block = Table([[logo, Paragraph(header['org_name'], styles['org'])]],
+                          colWidths=[12 * mm, None])
+        org_block.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (0, 0), 6),
+            ('RIGHTPADDING', (1, 0), (1, 0), 0),
+            ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ]))
+    else:
+        org_block = Paragraph(header['org_name'], styles['org'])
+
+    top_row = Table([[org_block, status_par]], colWidths=[page_width * 0.68, page_width * 0.32])
+    top_row.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),   # бейдж — к правому краю шапки
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
         ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
         ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
     ]))
+    E.append(top_row)
+    E.append(Spacer(1, 3.5 * mm))
+    E.append(Paragraph("ПРОТОКОЛ ИСПЫТАНИЯ", styles['eyebrow']))
+    E.append(Spacer(1, 1 * mm))
+    E.append(Paragraph(header['test_name'] or 'Протокол испытания', styles['title']))
+    E.append(_HLine(C_ACCENT, thickness=1.2, row_height=6 * mm))
 
     dates_value = f"{header['date_start']} – {header['date_end']}" if header['date_start'] else "—"
     meta_row1 = [
@@ -734,78 +909,59 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
         _meta_cell(styles, "нагрев", header['heat_label']),
         _meta_cell(styles, "ресурс", header['resource_label']),
     ]
-    meta_table = Table([meta_row1, meta_row2], colWidths=[navy_content_width / 4] * 4,
-                        rowHeights=[15 * mm, 11 * mm])
+    meta_table = Table([meta_row1, meta_row2], colWidths=[page_width / 4] * 4,
+                        rowHeights=[13 * mm, 11 * mm])
     meta_table.setStyle(TableStyle([
-        # Тонкие полупрозрачные белые линии — штамп, а не «таблица данных».
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.Color(1, 1, 1, alpha=0.22)),
+        ('GRID', (0, 0), (-1, -1), 0.5, C_DIVIDER),
+        ('BACKGROUND', (0, 0), (-1, -1), C_ACCENT_BG),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('LEFTPADDING', (0, 0), (-1, -1), 7), ('RIGHTPADDING', (0, 0), (-1, -1), 4),
         ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
     ]))
+    E.append(meta_table)
+    E.append(Spacer(1, 5 * mm))
 
-    navy_content = [
-        status_row, Spacer(1, 3 * mm),
-        Paragraph(header['test_name'] or 'Протокол испытания', styles['title']),
-        Spacer(1, 4 * mm),
-        meta_table,
-    ]
-    E.append(_FullBleedHeader(navy_content, navy_content_width, left_margin, top_margin,
-                               A4[0], C_HEADER_1, C_HEADER_2))
-    E.append(Spacer(1, 6 * mm))
-
-    # === 5 СТАТУСНЫХ КАРТОЧЕК ===
-    cards = data['status_cards']
-    row1_defs = [
-        ("Герметичность", "входной контроль", cards['input']),
-        ("Ресурс", "количество циклов", cards['resource']),
-        ("Герметичность", "промежуточный контроль", cards['intermediate']),
-    ]
-    row2_defs = [
-        ("Герметичность", "контроль после испытания", cards['output']),
-        ("Функционирование", "момент кручения", cards['functioning']),
-    ]
-    E.append(_status_card_row(styles, row1_defs, page_width, align_left=True))
-    E.append(_status_card_row(styles, row2_defs, page_width, align_left=True))
+    # === СВОДНЫЙ РЕЗУЛЬТАТ КОНТРОЛЯ (строгая таблица вместо цветных карточек) ===
+    E.append(_result_summary_table(styles, data['status_cards'], page_width))
+    E.append(Spacer(1, 2 * mm))
 
     # === 1. ЦЕЛЬ ИСПЫТАНИЯ ===
-    add_section("Цель испытания", first_content=[Paragraph(data['goal'] or '—', styles['prose'])])
+    add_section("Цель испытания", first_content=_prose_flow(styles, data['goal']))
 
-    # === 2. ПАРАМЕТРЫ И УСЛОВИЯ ===
+    # === 2. ПАРАМЕТРЫ И УСЛОВИЯ (строгая таблица вместо карточек) ===
     control = params['control_type']
     model_value = control['model'] or ('(рукоятка)' if control['type'] == 'Рукоятка' else '—')
-    param_rows = [
-        [("метод контроля", params['control_method']),
-         ("испытательная среда", params['medium']),
-         ("давление испытания", params['pressure'])],
-        [("нагрев", params['heat']),
-         ("ресурс · кол-во циклов", params['resource_cycles']),
-         ("тип управления", control['type'])],
-        [("методика", params['methodology']),
-         ("вид испытания", params['test_type']),
-         ("модель привода", model_value)],
+    param_pairs = [
+        ("метод контроля", params['control_method']),
+        ("испытательная среда", params['medium']),
+        ("давление испытания", params['pressure']),
+        ("нагрев", params['heat']),
+        ("ресурс · кол-во циклов", params['resource_cycles']),
+        ("тип управления", control['type']),
+        ("методика", params['methodology']),
+        ("вид испытания", params['test_type']),
+        ("модель привода", model_value),
     ]
-    gap = 3 * mm
-    param_col_w = (page_width - 2 * gap) / 3
-    add_section("Параметры и условия", first_content=_param_grid(styles, param_rows, param_col_w, gap=gap))
+    add_section("Параметры и условия", first_content=[_param_table(styles, param_pairs, page_width)])
 
-    # === 3. ТЕХНИЧЕСКОЕ ЗАДАНИЕ (отдельный пункт, не плашка внутри параметров) ===
-    add_section("Техническое задание",
-                first_content=[Paragraph(params['tech_task'] or '—', styles['prose'])])
-
-    # === 4. ОБЪЕКТ ИСПЫТАНИЯ ===
+    # === 3. ОБЪЕКТ ИСПЫТАНИЯ (перед «Техническим заданием», чтобы таблица
+    # ложилась на первый лист) ===
     if data['objects']:
         header_row = ["№", "Наименование", "Обозначение", "Код 1С"]
         body_rows = [[i + 1, name or '—', designation or '—', code or '—']
                      for i, (name, designation, code) in enumerate(data['objects'])]
-        col_widths = [page_width * 0.08, page_width * 0.5, page_width * 0.32, page_width * 0.1]
+        # Наименование уже, «Обозначение» и «Код 1С» шире (было 0.5/0.32/0.1).
+        col_widths = [page_width * 0.07, page_width * 0.33, page_width * 0.37, page_width * 0.23]
         add_section("Объект испытания",
                     first_content=[_simple_table(styles, header_row, body_rows, col_widths)])
+
+    # === 4. ТЕХНИЧЕСКОЕ ЗАДАНИЕ (переносы/абзацы из окна сохраняются) ===
+    add_section("Техническое задание", first_content=_prose_flow(styles, params['tech_task']))
 
     # === 5. КОНСТРУКТИВНЫЕ ОСОБЕННОСТИ ===
     construction = data['construction']
     if construction['text'] or construction['photos']:
-        first = [Paragraph(construction['text'], styles['prose'])] if construction['text'] else []
+        first = _prose_flow(styles, construction['text']) if construction['text'] else []
         add_section("Конструктивные особенности", first_content=first or None)
         if construction['text']:
             E.append(Spacer(1, 3 * mm))
@@ -881,7 +1037,7 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
 
     # === 10. АНАЛИЗ · РАЗБОРКА И ДЕФЕКТАЦИЯ ===
     analysis = data['analysis']
-    first = [Paragraph(analysis['text'], styles['prose'])] if analysis['text'] else None
+    first = _prose_flow(styles, analysis['text']) if analysis['text'] else None
     add_section("Анализ · разборка и дефектация", first_content=first)
     if analysis['text']:
         E.append(Spacer(1, 2 * mm))
@@ -899,11 +1055,11 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
     conclusion_heading = _section_heading(styles, sec_num, "Заключение", page_width)
 
     is_failed = 'не пройден' in (conclusion['text'] or '').lower()
-    itog_table = RoundedTable([[Paragraph(conclusion['text'] or '—', styles['prose'])]],
+    itog_table = RoundedTable([[_prose_flow(styles, conclusion['text'])]],
                                colWidths=[page_width], radius=4,
                                bg=colors.white, border=C_BORDER, border_width=0.6)
     itog_table.setStyle(TableStyle([
-        ('LINEBEFORE', (0, 0), (0, 0), 3, STATUS_COLORS['Не пройдено'] if is_failed else C_BADGE_TEXT),
+        ('LINEBEFORE', (0, 0), (0, 0), 3, STATUS_COLORS['Не пройдено'] if is_failed else C_ACCENT),
         ('LEFTPADDING', (0, 0), (-1, -1), 10), ('RIGHTPADDING', (0, 0), (-1, -1), 10),
         ('TOPPADDING', (0, 0), (-1, -1), 8), ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
     ]))
@@ -915,17 +1071,12 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
     ]
     sign_block = _signature_block(styles, page_width, signers)
 
-    footer_text = (
-        f"Протокол № {header['protocol_num']} · DN {header['dn']}  PN {header['pn']} · "
-        f"сформирован автоматически из карты испытания ·"
-    )
-
+    # Реквизиты протокола («Протокол № … · DN … · сформирован автоматически …»)
+    # теперь рисуются в нижнем колонтитуле каждой страницы (_make_numbered_canvas),
+    # а не отдельной строкой в конце заключения.
     conclusion_block = conclusion_heading + [
         itog_table, Spacer(1, 6 * mm),
-    ] + sign_block + [
-        Spacer(1, 4 * mm),
-        Paragraph(footer_text, styles['footer']),
-    ]
+    ] + sign_block
     E.append(KeepTogether(conclusion_block))
 
     return E

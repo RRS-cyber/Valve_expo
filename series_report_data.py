@@ -87,12 +87,17 @@ def _seal_stage_status(cycles: dict, suffix: str) -> str:
 
 
 def _resource_status(cycles: dict, test_status: str) -> str:
-    """Статус ресурсного испытания — из сохранённого label'а resource_status;
-    если он пуст, откатываемся к общему статусу записи."""
-    raw = (cycles.get("resource_status") or "").strip()
-    if raw:
-        return raw
-    return test_status or "—"
+    """Статус ресурсного испытания — из сохранённого label'а resource_status
+    (если пуст, откатываемся к общему статусу записи). Приводим к тому же виду,
+    что и остальные контроли: «пройден» / «не пройден» / «не проводился».
+    В UI labelResourceStatus хранит «Пройдено» / «Не пройдено» / «Не проводилось»."""
+    raw = (cycles.get("resource_status") or "").strip() or (test_status or "").strip()
+    low = raw.lower()
+    if "не пройд" in low:
+        return _SEAL_TEXT["failed"]      # «не пройден»
+    if "пройд" in low:
+        return _SEAL_TEXT["passed"]      # «пройден»
+    return "не проводился"
 
 
 def _params(test: dict, cycles: dict) -> list:
@@ -243,11 +248,14 @@ def collect_series(db, group_id: int) -> dict:
     return {
         "org_name": ORG_NAME,
         "series_number": db.get_series_number(group_id) or "—",
+        "characteristic": (db.get_series_characteristic(group_id) or "").strip(),
         "dn": dn,
         "pn": pn,
         "product": f"Кран шаровой DN{dn} PN{pn}",
         "count": len(ordered),
         "period": series_period,
+        "period_from": period_from,   # 'dd.mm.yyyy' или '' — для агрегации периода линейки
+        "period_to": period_to,       # 'dd.mm.yyyy' или ''
         "iterations": max(len(ordered) - 1, 0),
         "failed_count": failed_count,
         "verdict": verdict,

@@ -18,8 +18,10 @@ from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.pdfbase import pdfmetrics
+import io
+
 from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image,
 )
 
 # Переиспользуем шрифты/цвета/скруглённую таблицу из основного отчёта.
@@ -106,24 +108,45 @@ def _lines_cell(st, lines: list):
 
 
 def _status_cell(st, items: list):
-    """Ячейка «Статус»: строки «Подпись — <цветной статус>»."""
+    """Ячейка «Статус»: для каждого контроля наименование и статус — на РАЗНЫХ
+    строках (наименование сверху приглушённо, статус снизу цветной жирный).
+    Раньше было в одну строку «Подпись — статус», из-за чего в узкой колонке
+    рвалось «не / пройден». Пустой статус или «—» → «не проводился»."""
+    lbl_st = st.setdefault(
+        "st_ctrl_lbl",
+        ParagraphStyle("s_ctrl_lbl", parent=st["td"], fontSize=7, leading=8.5,
+                       textColor=C_MUTED))
+    val_st = st.setdefault(
+        "st_ctrl_val",
+        ParagraphStyle("s_ctrl_val", parent=st["td"], fontName=FONT_BOLD,
+                       leading=9, spaceAfter=4))
     out = []
     for label, value in items:
-        hexc = _substatus_hex(value)
-        out.append(Paragraph(
-            f'<font color="{_MUTED_HEX}">{label} — </font>'
-            f'<font color="{hexc}"><b>{value}</b></font>',
-            st["td"]))
+        v = (value or "").strip()
+        if v in ("", "—", "-"):
+            v = "не проводился"
+        hexc = _substatus_hex(v)
+        out.append(Paragraph(label, lbl_st))
+        out.append(Paragraph(f'<font color="{hexc}">{v}</font>', val_st))
     return out
 
 
 def _cycles_cell(st, pairs: list):
-    """Ячейка «Количество пройденных циклов»: направление — значение."""
+    """Ячейка «Количество пройденных циклов»: направление и значение — на РАЗНЫХ
+    строках (то же выравнивание, что в «Статусе»): подпись сверху приглушённо,
+    значение снизу жирным."""
+    lbl_st = st.setdefault(
+        "st_ctrl_lbl",
+        ParagraphStyle("s_ctrl_lbl", parent=st["td"], fontSize=7, leading=8.5,
+                       textColor=C_MUTED))
+    val_st = st.setdefault(
+        "st_ctrl_val",
+        ParagraphStyle("s_ctrl_val", parent=st["td"], fontName=FONT_BOLD,
+                       leading=9, spaceAfter=4))
     out = []
     for label, value in pairs:
-        out.append(Paragraph(
-            f'<font color="{_MUTED_HEX}">{label}: </font>'
-            f'<b>{value}</b>', st["td"]))
+        out.append(Paragraph(label, lbl_st))
+        out.append(Paragraph(str(value), val_st))
     return out
 
 
@@ -174,26 +197,60 @@ def _summary_block(st, data: dict, page_width):
 # ─────────────────────────────────────────────────────────────────────────────
 # ОСНОВНАЯ ТАБЛИЦА-ХРОНОЛОГИЯ
 # ─────────────────────────────────────────────────────────────────────────────
+# Графы СТРОКИ-ДАННЫХ (7 шт). №/основание/период вынесены в узкую строку-шапку
+# над каждым испытанием, поэтому отдельных колонок под них больше нет.
 _HEADERS = [
-    "Этап", "№ испытания", "Основание", "Период", "Параметры испытания",
+    "Этап", "Параметры испытания",
     "Изменение конструкции\nотн. пред. этапа", "Статус",
     "Количество\nпройденных циклов", "Анализ и дефектация", "Заключение",
 ]
-# Доли ширины страницы под каждую графу (в сумме = 1.0).
-_FRACS = [0.035, 0.058, 0.062, 0.085, 0.10, 0.135, 0.135, 0.10, 0.14, 0.15]
+# Доли ширины под каждую графу строки-данных (в сумме = 1.0). Освободившуюся от
+# №/основания/периода ширину (+ сужение «Статуса») отдали «Изменению
+# конструкции» и «Анализу и дефектации».
+_FRACS = [0.05, 0.10, 0.24, 0.10, 0.10, 0.26, 0.15]
+_NCOLS = len(_HEADERS)
+
+
+def _meta_strip(st, r: dict):
+    """Узкая строка-шапка испытания на всю ширину: № испытания, основание,
+    период — одной аккуратной строкой (раньше это были три узкие колонки)."""
+    strip_st = st.setdefault(
+        "st_meta",
+        ParagraphStyle("s_meta", parent=st["base"], fontSize=7.5, leading=10,
+                       alignment=TA_LEFT, textColor=C_TEXT))
+    sep = '<font color="%s">&nbsp;&nbsp;·&nbsp;&nbsp;</font>' % _MUTED_HEX
+    segs = [f'<b><font color="{_HEADER_HEX}">Испытание&nbsp;№&nbsp;{r["number"]}</font></b>']
+    basis = (r.get("basis") or "").strip()
+    if basis:
+        segs.append(f'<font color="{_MUTED_HEX}">Основание:</font> {basis}')
+    period = (r.get("period") or "").strip()
+    if period:
+        segs.append(f'<font color="{_MUTED_HEX}">Период:</font> {period}')
+    return Paragraph(sep.join(segs), strip_st)
 
 
 def _chronology_table(st, rows: list, page_width):
     col_widths = [page_width * f for f in _FRACS]
+    stage_st = st.setdefault(
+        "st_stage",
+        ParagraphStyle("s_stage_big", parent=st["base"], fontName=FONT_BOLD,
+                       fontSize=13, leading=15, alignment=TA_CENTER,
+                       textColor=C_HEADER_1))
 
     header = [Paragraph(h.replace("\n", "<br/>"), st["th"]) for h in _HEADERS]
     data = [header]
+    spans = []              # SPAN-команды (заполняем по мере добавления строк)
+    stripe_rows = []        # строки-данные для зебры
     for r in rows:
+        meta_i = len(data)          # индекс строки-шапки
+        data_i = meta_i + 1         # индекс строки-данных
+        # Строка-шапка: col0 — «Этап» (объединяется вниз), cols 1..N-1 — полоса.
+        meta_row = [Paragraph(str(r["stage"]), stage_st), _meta_strip(st, r)]
+        meta_row += [""] * (_NCOLS - 2)
+        data.append(meta_row)
+        # Строка-данных: col0 пуст (перекрыт вертикальным SPAN «Этапа»).
         data.append([
-            Paragraph(str(r["stage"]), st["td_num"]),
-            Paragraph(f'<b>{r["number"]}</b>', st["td_c"]),
-            Paragraph(r["basis"], st["td_muted"]),
-            Paragraph(r["period"], st["td_c"]),
+            "",
             _lines_cell(st, r["params"]),
             Paragraph(r["construction"], st["td"]),
             _status_cell(st, r["status"]),
@@ -201,6 +258,12 @@ def _chronology_table(st, rows: list, page_width):
             Paragraph(r["analysis"], st["td"]),
             _conclusion_cell(st, r["conclusion_status"], r["conclusion_text"]),
         ])
+        # «Этап» — вертикальный SPAN на 2 строки (заодно склеивает их: reportlab
+        # не разорвёт спан между листами, шапка не осиротеет от своих данных).
+        spans.append(("SPAN", (0, meta_i), (0, data_i)))
+        # Полоса-шапка — горизонтальный SPAN по остальным колонкам.
+        spans.append(("SPAN", (1, meta_i), (_NCOLS - 1, meta_i)))
+        stripe_rows.append((meta_i, data_i))
 
     t = Table(data, colWidths=col_widths, repeatRows=1)
     cmds = [
@@ -212,11 +275,28 @@ def _chronology_table(st, rows: list, page_width):
         ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]
-    # Лёгкая зебра для читаемости длинной таблицы.
-    for i in range(1, len(data)):
-        if i % 2 == 0:
-            cmds.append(("BACKGROUND", (0, i), (-1, i), colors.Color(0, 0, 0, alpha=0.02)))
+    cmds += spans
+    # «Этап» по центру обеих строк.
+    for meta_i, data_i in stripe_rows:
+        cmds.append(("VALIGN", (0, meta_i), (0, data_i), "MIDDLE"))
+    # Строки-шапки — тонированный фон (как под-заголовки испытаний).
+    for meta_i, _ in stripe_rows:
+        cmds.append(("BACKGROUND", (1, meta_i), (_NCOLS - 1, meta_i),
+                     colors.Color(0, 0, 0, alpha=0.045)))
+        cmds.append(("TOPPADDING", (1, meta_i), (_NCOLS - 1, meta_i), 3))
+        cmds.append(("BOTTOMPADDING", (1, meta_i), (_NCOLS - 1, meta_i), 3))
+    # Лёгкая зебра по строкам-данным каждого 2-го испытания.
+    for k, (_, data_i) in enumerate(stripe_rows):
+        if k % 2 == 1:
+            cmds.append(("BACKGROUND", (1, data_i), (-1, data_i),
+                         colors.Color(0, 0, 0, alpha=0.02)))
     t.setStyle(TableStyle(cmds))
+    # Если одно испытание даёт очень высокую строку (длинные тексты в графах),
+    # разрешаем переносить её содержимое на следующий лист — иначе reportlab
+    # падает «too large on page». splitByRow — между строк, splitInRow — внутри
+    # строки (reportlab ≥ 4).
+    t.splitByRow = 1
+    t.splitInRow = 1
     return t
 
 
@@ -242,6 +322,60 @@ def _make_footer(data: dict):
 # ─────────────────────────────────────────────────────────────────────────────
 # ТОЧКА ВХОДА
 # ─────────────────────────────────────────────────────────────────────────────
+def _logo_flowable(data: dict, size_mm: float = 8.0):
+    """Image с логотипом из data['logo_bytes'] (или None, если байтов нет)."""
+    raw = data.get("logo_bytes")
+    if not raw:
+        return None
+    try:
+        return Image(io.BytesIO(raw), width=size_mm * mm, height=size_mm * mm)
+    except Exception:
+        return None
+
+
+def _org_line(st, data: dict):
+    """Строка организации с логотипом слева (если логотип передан)."""
+    org_par = Paragraph(data["org_name"], st["org"])
+    logo = _logo_flowable(data)
+    if logo is None:
+        return org_par
+    t = Table([[logo, org_par]], colWidths=[9 * mm, None])
+    t.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (0, 0), 4), ("RIGHTPADDING", (1, 0), (1, 0), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    return t
+
+
+def _characteristic(st, text: str):
+    """Блок «Характеристика серии» (зачем начата) — плашка с левой цветной полосой."""
+    if text:
+        cstyle = ParagraphStyle("s_char", parent=st["base"], fontSize=8, leading=11,
+                                alignment=TA_LEFT, textColor=C_TEXT)
+        cstyle.alignment = 4  # TA_JUSTIFY — по ширине
+        body = Paragraph(text, cstyle)
+    else:
+        cstyle = ParagraphStyle("s_char_empty", parent=st["base"], fontSize=8, leading=11,
+                                textColor=C_LABEL)
+        body = Paragraph("<i>Характеристика серии не заполнена</i>", cstyle)
+    label = Paragraph(
+        f'<font color="{_HEADER_HEX}"><b>ХАРАКТЕРИСТИКА СЕРИИ</b></font>',
+        ParagraphStyle("s_char_lbl", parent=st["base"], fontSize=6.5, leading=8))
+    t = Table([[label], [body]], colWidths=[None])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), C_BADGE_BG),
+        ("LINEBEFORE", (0, 0), (0, -1), 2, C_HEADER_1),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (0, 0), 5), ("BOTTOMPADDING", (0, 0), (0, 0), 1),
+        ("TOPPADDING", (0, 1), (0, 1), 0), ("BOTTOMPADDING", (0, 1), (0, 1), 6),
+    ]))
+    t.splitByRow = 1
+    t.splitInRow = 1
+    return t
+
+
 def generate_series_pdf(data: dict, output_path: str):
     """Строит альбомный PDF-отчёт по серии и сохраняет его в output_path."""
     _register_fonts()
@@ -256,7 +390,7 @@ def generate_series_pdf(data: dict, output_path: str):
     page_width = landscape(A4)[0] - doc.leftMargin - doc.rightMargin
 
     E = [
-        Paragraph(data["org_name"], st["org"]),
+        _org_line(st, data),
         Spacer(1, 2 * mm),
         Paragraph(
             f'Отчёт по результатам испытаний крана шарового '
@@ -266,6 +400,8 @@ def generate_series_pdf(data: dict, output_path: str):
         Paragraph("Хронология событий серии испытаний — история доводки изделия", st["subtitle"]),
         Spacer(1, 4 * mm),
         _summary_block(st, data, page_width),
+        Spacer(1, 4 * mm),
+        _characteristic(st, data.get("characteristic", "")),
         Spacer(1, 5 * mm),
         Paragraph("ХРОНОЛОГИЯ СОБЫТИЙ СЕРИИ", st["eyebrow"]),
         Spacer(1, 2 * mm),

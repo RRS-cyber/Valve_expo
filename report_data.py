@@ -10,8 +10,22 @@
 # в DataCollector.collect_from_window(), а не в report.py.
 # ═══════════════════════════════════════════════════════════════════════════
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QFile, QIODevice
 from PySide6.QtWidgets import QTableWidgetItem
+
+
+def _load_logo_bytes():
+    """Логотип компании из встроенного ресурса (:/logo.png) байтами — для строгой
+    шапки протокола. None, если ресурс недоступен (report.py тогда падает на диск)."""
+    try:
+        f = QFile(":/logo.png")
+        if f.open(QIODevice.OpenModeFlag.ReadOnly):
+            raw = bytes(f.readAll().data())
+            f.close()
+            return raw or None
+    except Exception:
+        pass
+    return None
 
 
 # Название испытательного центра — фиксированный текст шапки протокола.
@@ -439,6 +453,7 @@ class DataCollector:
         }
 
         return {
+            "logo_bytes": _load_logo_bytes(),
             "header": header,
             "status_cards": status_cards,
             "goal": goal,

@@ -1,0 +1,28 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/">
+    <file>logo.png</file>
+    <file>icons/logo.ico</file>
+    <file>icons/add.png</file>
+    <file>icons/analytics.png</file>
+    <file>icons/angle-left.png</file>
+    <file>icons/angle-right.png</file>
+    <file>icons/ball-valve.png</file>
+    <file>icons/ball.png</file>
+    <file>icons/check.png</file>
+    <file>icons/cross.png</file>
+    <file>icons/edit.png</file>
+    <file>icons/export_excel.png</file>
+    <file>icons/pencil.png</file>
+    <file>icons/plus.png</file>
+    <file>icons/refresh.png</file>
+    <file>icons/reset_filter.png</file>
+    <file>icons/search.png</file>
+    <file>icons/trash.png</file>
+    <file>icons/undo.png</file>
+    <file>icons/schemes/convertico-1_256x256.png</file>
+    <file>icons/schemes/convertico-2_256x256.png</file>
+    <file>icons/schemes/convertico-3_256x256.png</file>
+    <file>icons/schemes/convertico-4_256x256.png</file>
+  </qresource>
+</RCC>

@@ -6,34 +6,45 @@ from PySide6.QtWidgets import (
     QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass,
     QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget, QButtonGroup
 )
-from PySide6.QtGui import QPixmap, QIcon, QDesktopServices
+from PySide6.QtGui import QPixmap, QIcon, QDesktopServices, QImage
 from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QUrl
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
 from ui.detail_window_ui import Ui_DetailWindow
+import resources_rc  # noqa: F401 — регистрирует встроенные ресурсы :/... (схемы нагружения)
 # report (reportlab) и report_data — тяжёлые/условные импорты, подключаются лениво
 # внутри generate_report(), чтобы не тормозить открытие окна детализации
 from Styles import AppStyle
 
 
-# Класс-работник для обработки изображений в фоне
+# Класс-работник для обработки изображений в фоне.
+# ВАЖНО: в фоновом потоке работаем ТОЛЬКО с QImage (он потокобезопасен). QPixmap/QIcon —
+# это GUI-ресурсы, их нельзя создавать вне главного потока: иначе интерфейс подвисает
+# (создание QPixmap сериализуется с GUI-потоком). Конвертация QImage→QPixmap делается
+# уже в главном потоке в DetailWindow._on_thumbnail_ready (мгновенная операция в памяти).
 class ImageProcessorWorker(QObject):
-    image_ready = Signal(QIcon, str, str)
+    image_ready = Signal(QImage, str, str)
     finished = Signal()
 
     def __init__(self, filepaths):
         super().__init__()
         self.filepaths = filepaths
+        self._abort = False
+
+    def stop(self):
+        """Кооперативная остановка — проверяется между изображениями (см. closeEvent)."""
+        self._abort = True
 
     def process_images(self):
         thumbnail_size = QSize(150, 150)
         for path in self.filepaths:
-            pixmap = QPixmap(path)
-            if pixmap.isNull():
+            if self._abort:
+                break
+            image = QImage(path)
+            if image.isNull():
                 continue
-            thumbnail = pixmap.scaled(thumbnail_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            icon = QIcon(thumbnail)
+            thumbnail = image.scaled(thumbnail_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             filename = os.path.basename(path)
-            self.image_ready.emit(icon, filename, path)
+            self.image_ready.emit(thumbnail, filename, path)
         self.finished.emit()
  
 
@@ -42,7 +53,11 @@ class DetailWindow(QDialog, Ui_DetailWindow):
     data_saved = Signal()
 
     def __init__(self, parent: Optional['MainWindow'] = None, mode='edit'):  # type: ignore
-        super().__init__(parent)
+        # Qt-родителя НЕ передаём (super().__init__(None)): окно с транзитным
+        # родителем на Windows считается "owned" и не получает собственную кнопку
+        # на панели задач, а также не разворачивается корректно. Логическая ссылка
+        # на главное окно хранится отдельно в self._parent (см. ниже).
+        super().__init__(None)
         self.setupUi(self)
 
         # === АДАПТИВНЫЙ РАЗМЕР ОКНА ===
@@ -339,32 +354,95 @@ class DetailWindow(QDialog, Ui_DetailWindow):
 
         # FIX #4: окно испытания открывается поверх карты испытаний.
         # Window flags устанавливаются один раз — дублирующий вызов убран.
+        # Window (а не Dialog) — чтобы окно получало собственную кнопку на панели
+        # задач и отображалось отдельной миниатюрой при наведении на иконку.
+        # Minimize-хинт добавлен, т.к. у полноценного окна он нужен.
         self.setWindowFlags(
-            Qt.WindowType.Dialog |
+            Qt.WindowType.Window |
+            Qt.WindowType.WindowMinimizeButtonHint |
             Qt.WindowType.WindowMaximizeButtonHint |
             Qt.WindowType.WindowCloseButtonHint
         )
+        # Открываем окно развёрнутым на весь экран. Состояние задаём ДО первого
+        # показа — тогда .show() у вызывающего кода сразу покажет окно
+        # максимизированным. resize/move выше задают "нормальный" размер, к
+        # которому окно вернётся, если пользователь свернёт из максимизации.
+        # (Отложенный showMaximized через QTimer на Windows выставлял только бит
+        # состояния, но не реальную геометрию — окно оставалось маленьким.)
+        self.setWindowState(Qt.WindowState.WindowMaximized)
+        # ВНИМАНИЕ: раньше здесь стоял self.installEventFilter(self), а eventFilter
+        # на WindowActivate вызывал raise_()/activateWindow(). Это создавало петлю
+        # обратной связи (активация → raise_ → активация → ...), которая при смене
+        # темы намертво вешала приложение. Окно и так открывается поверх родителя
+        # за счёт parent=self + Qt.Dialog — фильтр не нужен. НЕ возвращать.
 
-        self.installEventFilter(self)
+    def _spawn_photo_worker(self, paths, list_widget: QListWidget, button: Optional[QPushButton] = None):
+        """Грузит миниатюры фото в ФОНОВОМ потоке и добавляет их в list_widget по мере
+        готовности. GUI не блокируется — окно открывается сразу, картинки «доезжают»
+        следом. Используется и при добавлении фото, и при открытии карточки.
+
+        Ссылки на поток/воркер держим в списках, чтобы их не собрал сборщик мусора до
+        завершения (в отличие от старого одиночного self._thread, который перетирался
+        при параллельной загрузке двух списков)."""
+        preview_label = getattr(self, "_preview_labels", {}).get(list_widget)
+
+        paths = [p for p in paths if p]
+        if not paths:
+            self._set_photo_status(preview_label, "Фото отсутствует")
+            if button is not None:
+                button.setEnabled(True)
+            return
+
+        if not hasattr(self, "_photo_threads"):
+            self._photo_threads = []
+            self._photo_workers = []
+
+        total = len(paths)
+        self._set_photo_status(preview_label, f"Загрузка фото… 0/{total}")
+
+        thread = QThread()
+        worker = ImageProcessorWorker(paths)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.process_images)
+        worker.image_ready.connect(
+            lambda image, filename, path: self._on_thumbnail_ready(image, filename, path, list_widget))
+        # Счётчик прогресса в label-превью (растёт по мере поступления миниатюр).
+        progress = {"n": 0}
+
+        def _on_progress(*_):
+            progress["n"] += 1
+            self._set_photo_status(preview_label, f"Загрузка фото… {progress['n']}/{total}")
+        worker.image_ready.connect(_on_progress)
+
+        def _on_done():
+            cnt = list_widget.count()
+            if cnt == 0:
+                self._set_photo_status(preview_label, "Файлы фото недоступны")
+            else:
+                self._set_photo_status(preview_label, f"Фото: {cnt} — выберите для просмотра")
+        worker.finished.connect(_on_done)
+
+        worker.finished.connect(thread.quit)
+        if button is not None:
+            button.setEnabled(False)
+            thread.finished.connect(lambda: button.setEnabled(True))
+
+        self._photo_threads.append(thread)
+        self._photo_workers.append(worker)
+        thread.start()
+
+    def _on_thumbnail_ready(self, image: QImage, filename: str, path: str, list_widget: QListWidget):
+        """Слот в ГЛАВНОМ потоке: конвертирует потокобезопасный QImage в QPixmap/QIcon
+        (это дёшево и безопасно только здесь) и добавляет миниатюру в список."""
+        icon = QIcon(QPixmap.fromImage(image))
+        self.add_thumbnail_item(icon, filename, path, list_widget)
 
     def add_photos(self, button: QPushButton, list_widget: QListWidget):
         """Открывает диалог выбора файлов и запускает обработку в фоне."""
         filepaths, _ = QFileDialog.getOpenFileNames(self, "Выберите изображения", "", "Images (*.png *.jpg *.jpeg *.bmp)")
         if not filepaths:
             return
-
-        button.setEnabled(False)  # Выключаем кнопку на время обработки
-
-        self._thread = QThread()
-        self._worker = ImageProcessorWorker(filepaths)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.process_images)
-        self._worker.image_ready.connect(lambda icon, filename, path: self.add_thumbnail_item(icon, filename, path, list_widget))
-        self._worker.finished.connect(self._thread.quit)  # Завершаем поток после обработки
-        self._worker.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._thread.deleteLater)
-        self._thread.finished.connect(lambda: button.setEnabled(True))  # Включаем кнопку после завершения
-        self._thread.start()
+        self._spawn_photo_worker(filepaths, list_widget, button=button)
 
     def on_add_methodology(self): # Добавляет методику
         name, ok = QInputDialog.getText(self, "Новая методика", "Введите название методики:")
@@ -393,6 +471,24 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             lambda cur, prev: self.display_photo(cur, prev, preview_label))
         # Двойной клик — открыть полностью
         list_widget.itemDoubleClicked.connect(self.open_full_photo)
+
+        # Связь "список миниатюр → его label-превью": нужна, чтобы показывать статус
+        # загрузки фото (маркер) в этом же label до выбора конкретной картинки.
+        if not hasattr(self, "_preview_labels"):
+            self._preview_labels = {}
+        self._preview_labels[list_widget] = preview_label
+        self._set_photo_status(preview_label, "Фото отсутствует")
+
+    def _set_photo_status(self, label: Optional[QLabel], text: str):
+        """Показывает крупным шрифтом текст-маркер в label-превью (нет фото / загрузка /
+        количество). При выборе миниатюры display_photo перекроет текст картинкой."""
+        if not label:
+            return
+        f = label.font()
+        f.setPointSize(14)
+        label.setFont(f)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setText(text)
 
     def open_full_photo(self, item: QListWidgetItem):
         """Открывает фото в системном просмотрщике (двойной клик)"""
@@ -1085,10 +1181,22 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         else:
             super().keyPressEvent(event)
 
+    def _stop_photo_threads(self):
+        """Останавливаем фоновые потоки загрузки фото перед закрытием окна, иначе
+        Qt ругается 'QThread: Destroyed while thread is still running' (и возможен
+        краш). Флаг _abort прерывает воркер между изображениями — закрытие мгновенное."""
+        for worker in getattr(self, "_photo_workers", []):
+            worker.stop()
+        for thread in getattr(self, "_photo_threads", []):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(3000)
+
     def closeEvent(self, event):
         """Перехватываем закрытие крестиком — то же поведение что и Отмена"""
         # Если уже решили закрыть (флаг от reject) — просто закрываем
         if getattr(self, '_skip_confirm', False) or self.mode == "view":
+            self._stop_photo_threads()
             event.accept()
             return
         # Если диалог уже открыт — не открываем второй
@@ -1100,6 +1208,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             event.ignore()          # Блокируем закрытие — пусть диалог решает
             self.on_cancel_clicked_with_confirm()
         else:
+            self._stop_photo_threads()
             event.accept()
 
     def on_cancel_clicked_with_confirm(self):
@@ -1158,11 +1267,6 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         return any(checks)
 
     def eventFilter(self, obj, event):
-        # FIX #4: при любом нажатии мыши на окно — поднимаем его поверх карты
-        if obj is self and event.type() in (
-                QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
-            self.raise_()
-            self.activateWindow()
         return super().eventFilter(obj, event)
     
     def on_add_link_clicked(self):
@@ -1221,7 +1325,8 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             binds: list = [self.test_id or 0]
             search_cols = ["test_number", "test_name", "dn", "pn", "status"]
             for part in parts:
-                sub = " OR ".join([f"LOWER({c}) LIKE LOWER(?)" for c in search_cols])
+                # CAST(... AS TEXT): dn/pn теперь INTEGER
+                sub = " OR ".join([f"LOWER(CAST({c} AS TEXT)) LIKE LOWER(?)" for c in search_cols])
                 conditions.append(f"({sub})")
                 for _ in search_cols:
                     binds.append(f"%{part}%")
@@ -1230,8 +1335,8 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                              test_name   AS "Название",
                              dn          AS "DN",
                              pn          AS "PN",
-                             CASE WHEN date_start != '' AND date_start IS NOT NULL
-                                  THEN strftime('%d.%m.%Y', date_start) ELSE '' END AS "Дата начала",
+                             CASE WHEN date_start IS NOT NULL
+                                  THEN to_char(date_start, 'DD.MM.YYYY') ELSE '' END AS "Дата начала",
                              status      AS "Статус",
                              id          AS "_id"
                       FROM tests WHERE {where}
@@ -1436,7 +1541,7 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                 binds.append(f"%{p}%")
             where = ("WHERE " + " AND ".join(conds)) if conds else ""
             q = QSqlQuery(self._parent.db.db)
-            q.prepare(f"SELECT designation, name, code_1c, location, quantity FROM equipment {where} ORDER BY name")
+            q.prepare(f"SELECT designation, name, code_1c, location, quantity FROM equipment_catalog {where} ORDER BY name")
             for v in binds:
                 q.addBindValue(v)
             q.exec()

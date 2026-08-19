@@ -9,12 +9,14 @@ import os
 import sys
 import json
 from ui.main_window_ui import Ui_MainWindow
+import resources_rc  # noqa: F401 — регистрирует встроенные ресурсы (иконки/схемы) под путями :/...
 from detail_window import DetailWindow
 from database import Database
 from typing import Optional
 from Styles import AppStyle # Подключение файла со стилем программы
 from login_window import LoginWindow
 from users_window import UsersWindow
+from debug_log import log, heartbeat, reset_log
 # EquipmentCatalogDialog (тянет pandas) и AnalyticsWindow (тянет matplotlib) — тяжёлые
 # импорты, подключаются лениво внутри open_equipment_catalog()/open_analytics(),
 # чтобы не тормозить старт приложения, когда эти окна не открываются
@@ -50,7 +52,7 @@ class RowTintDelegate(QStyledItemDelegate):
     STATUS_COLORS = StatusDelegate.STATUS_COLORS
 
     def paint(self, painter, option, index):
-        status_index = index.sibling(index.row(), 10)
+        status_index = index.sibling(index.row(), 11)
         status = status_index.data() or ""
         color  = self.STATUS_COLORS.get(status, None)
 
@@ -101,8 +103,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.apply_modern_style()
         AppStyle.apply_to_widget(self) # Подключение единого стиля программы
 
-        self._activating = False  # Флаг реентрантности для eventFilter (см. его docstring)
-        self.installEventFilter(self)  # ← Вот это главное!
+        self._activating = False  # Флаг для блокировки событий активации во время смены темы
 
         if role == 'viewer': # только просмотр
             self.btnAdd.setEnabled(False)
@@ -137,14 +138,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # Настройка заголовка таблицы
         header = self.tableView.horizontalHeader()
-        self.fixed_widths = [60, 80, 50, 50, 150, 80, 80, 300, 110, 140, 110]  # Размеры колонок
+        self.fixed_widths = [60, 80, 90, 50, 50, 150, 80, 80, 300, 110, 140, 110]  # Размеры колонок (после «Серия» добавлена «Линейка»)
         for i, width in enumerate(self.fixed_widths):
             header.resizeSection(i, width)  # Установка ширины
-            if i == 7:  # "Название" - растяжимая
+            if i == 8:  # "Название" - растяжимая
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
             else:
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
-        header.setSectionHidden(11, True)  # Скрытие колонки ID
+        header.setSectionHidden(12, True)  # Скрытие колонки ID
 
         # Сортировка и фильтрация
         # setSortingEnabled(True) вызывает внутреннюю Qt-сортировку которая конфликтует с нашей SQL-сортировкой — отключаем
@@ -172,27 +173,27 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.filters = {}  # Для хранения активных фильтров
         self._search_text = ""  # Текущий поисковый запрос
         self._period_filter_idx = 0  # Индекс фильтра по периоду
-        self.col_names = ["test_number", "series", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]
+        self.col_names = ["test_number", "series", "family", "dn", "pn", "test_type", "resource", "heat_temp", "test_name", "date_start", "date_end", "result", "id"]
 
         # Кнопки действий
         self.btnAdd.clicked.connect(self.add_test)  # Кнопка добавления
-        self.btnAdd.setIcon(QIcon("icons/plus.png")) # Иконка
+        self.btnAdd.setIcon(QIcon(":/icons/plus.png")) # Иконка
         self.btnEdit.clicked.connect(self.edit_test)  # Кнопка редактирования
-        self.btnEdit.setIcon(QIcon("icons/edit.png")) # Иконка
+        self.btnEdit.setIcon(QIcon(":/icons/edit.png")) # Иконка
         self.btnDelete.clicked.connect(self.delete_test)  # Кнопка удаления
-        self.btnDelete.setIcon(QIcon("icons/trash.png")) # Иконка
+        self.btnDelete.setIcon(QIcon(":/icons/trash.png")) # Иконка
         self.btnRefresh.clicked.connect(self.refresh_table)  # Кнопка обновления
-        self.btnRefresh.setIcon(QIcon("icons/refresh.png")) # Иконка
+        self.btnRefresh.setIcon(QIcon(":/icons/refresh.png")) # Иконка
         self.btnExport.clicked.connect(self.export_to_excel)  # Экспорт в Excel
-        self.btnExport.setIcon(QIcon("icons/export_excel.png")) # Иконка
+        self.btnExport.setIcon(QIcon(":/icons/export_excel.png")) # Иконка
         self.btnResetFilters.clicked.connect(self.reset_all_filters)  # Сброс фильтров
-        self.btnResetFilters.setIcon(QIcon("icons/reset_filter.png")) # Иконка
+        self.btnResetFilters.setIcon(QIcon(":/icons/reset_filter.png")) # Иконка
 
         self.btnEquipmentCatalog.clicked.connect(self.open_equipment_catalog) # Оснастка
-        self.btnEquipmentCatalog.setIcon(QIcon("icons/ball.png")) # Иконка
+        self.btnEquipmentCatalog.setIcon(QIcon(":/icons/ball.png")) # Иконка
 
-        self.btnManageUsers.setIcon(QIcon("icons/ball-valve.png")) # Иконка
-        self.btnAnalytics.setIcon(QIcon("icons/analytics.png")) # Иконка
+        self.btnManageUsers.setIcon(QIcon(":/icons/ball-valve.png")) # Иконка
+        self.btnAnalytics.setIcon(QIcon(":/icons/analytics.png")) # Иконка
 
         # Поиск: реагируем на каждое изменение текста с небольшой задержкой
         self.lineEditSearch.textChanged.connect(self.on_search_changed)
@@ -217,10 +218,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.update_page_info()  # Обновление информации о страницах
         self.go_to_last_page()  # Переход на последнюю страницу
 
-        self.tableView.setItemDelegateForColumn(10, StatusDelegate(self))  # колонка статуса — бейдж
+        self.tableView.setItemDelegateForColumn(11, StatusDelegate(self))  # колонка статуса — бейдж
         # Лёгкий тинт строки для всех остальных колонок
         self._row_tint = RowTintDelegate(self)
-        for col in range(10):
+        for col in range(11):
             self.tableView.setItemDelegateForColumn(col, self._row_tint)
 
         # === КОНТЕКСТНОЕ МЕНЮ ПО ПКМ НА СТРОКЕ ===
@@ -284,7 +285,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             return
 
         row = index.row()
-        test_id = int(self.model.data(self.model.index(row, 11)))
+        test_id = int(self.model.data(self.model.index(row, 12)))
         test_num = str(self.model.data(self.model.index(row, 0)) or "")
         role = (self.user or {}).get('role', 'viewer')
 
@@ -302,13 +303,34 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         menu.addSeparator()
 
         act_copy = menu.addAction(f"📋  Копировать номер  ({test_num})")
-        act_links = menu.addAction("🗺️  Открыть карту испытаний")
+
+        # Членство испытания: серия (группа со сформированным номером серии) и
+        # линейка. Определяет доступность пунктов карт и отчётов.
+        _group_id = self.db.get_group_id_for_test(test_id)
+        _series_num = self.db.get_series_number(_group_id) if _group_id else None
+        _in_series = bool(_series_num)
+        _family_id = self.db.get_family_id_for_test(test_id)
+        _in_line = _family_id is not None
+
+        # ── Раздел «Карты» ──
+        menu.addSection("Карты")
+        act_links = menu.addAction("🗺️  Открыть карту серии")
+        act_family = menu.addAction("🧬  Открыть карту линейки")
+        # Пункт линейки активен только если серия этого испытания входит в линейку
+        act_family.setEnabled(_in_line)
         menu.addSeparator()
 
-        submenu_report = menu.addMenu("📄  Сформировать отчёт")
+        submenu_report = menu.addMenu("📄  Сформировать отчёт в PDF")
         submenu_report.setStyleSheet(menu.styleSheet())
-        act_pdf  = submenu_report.addAction("PDF протокол")
-        act_docx = submenu_report.addAction("Word (.docx)")
+        act_rep_test   = submenu_report.addAction("📃  Отчёт по испытанию")
+        act_rep_series = submenu_report.addAction("🗂️  Отчёт по серии")
+        act_rep_line   = submenu_report.addAction("🗄️  Отчёт по линейке")
+        # Отчёт по испытанию доступен всегда; серия/линейка — по членству.
+        act_rep_series.setEnabled(_in_series)
+        act_rep_line.setEnabled(_in_line)
+        submenu_report.addSeparator()
+        # Техническое задание — по данным испытания, доступно всегда.
+        act_rep_tz = submenu_report.addAction("📋  Техническое задание")
         menu.addSeparator()
 
         act_delete = menu.addAction("🗑️  Удалить")
@@ -356,14 +378,34 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             dlg.raise_()
             dlg.activateWindow()
 
-        elif chosen == act_pdf:
+        elif chosen == act_family:
+            # Открываем карту линейки, в которую входит серия этого испытания
+            from test_map_window import FamilyMapWindow
+            _viewer = role == 'viewer'
+            dlg = FamilyMapWindow(parent=self, family_id=_family_id, viewer=_viewer)
+            if not hasattr(self, '_map_windows'):
+                self._map_windows = []
+            self._map_windows.append(dlg)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dlg.destroyed.connect(lambda: self._map_windows.remove(dlg) if dlg in self._map_windows else None)
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+
+        elif chosen == act_rep_test:
             self._generate_report(test_id, fmt="pdf")
 
-        elif chosen == act_docx:
-            self._generate_report(test_id, fmt="docx")
+        elif chosen == act_rep_series:
+            self._generate_series_report(_group_id, _series_num)
+
+        elif chosen == act_rep_line:
+            self._generate_line_report(_family_id)
+
+        elif chosen == act_rep_tz:
+            self._generate_tz(test_id)
 
         elif chosen == act_delete:
-            name = str(self.model.data(self.model.index(row, 7)) or "")
+            name = str(self.model.data(self.model.index(row, 8)) or "")
             reply = QMessageBox.question(
                 self, "Подтверждение удаления",
                 f"Удалить запись?\n\n{test_num} — {name}",
@@ -393,16 +435,113 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             # Сбор данных через DataCollector — быстрый (просто чтение виджетов),
             # его можно оставить на UI-потоке. Долгая часть — сама генерация PDF.
             from detail_window import DetailWindow
-            from report_data import DataCollector
+            from report_data import DataCollector, _captioned_photos
             from report_worker import generate_report_async
             dlg = DetailWindow(self, mode="view")
             self.load_data_to_dialog(test_id, dlg)
             data = DataCollector.collect_from_window(dlg)
+            # Фото в listWidget грузятся АСИНХРОННО (_spawn_photo_worker), поэтому
+            # к моменту collect_from_window они ещё не в виджете и в отчёт не
+            # попадают. Берём пути к фото напрямую из строки БД (те же индексы,
+            # что в load_data_to_dialog: 14 — конструкция, 21 — анализ).
+            constr_paths = [p for p in ((row[14] or "").split('\n')) if p]
+            analysis_paths = [p for p in ((row[21] or "").split('\n')) if p]
+            data['construction']['photos'] = _captioned_photos(constr_paths, "Фото конструкции")
+            data['analysis']['photos'] = _captioned_photos(analysis_paths, "Фото результата")
             # Результат (готово/ошибка + путь к файлу) показывает само окно
             # прогресса ReportProgressDialog — отдельный QMessageBox не нужен.
             generate_report_async(self, data, path)
         except Exception as e:
             QMessageBox.critical(self, "Ошибка отчёта", str(e))
+
+    def _generate_tz(self, test_id: int):
+        """PDF «Техническое задание» по данным испытания (в фоне). Использует тот
+        же DataCollector, что и протокол; фото ТЗ не нужны."""
+        try:
+            row = self.db.get_test_by_id(test_id)
+            if not row:
+                QMessageBox.warning(self, "Техническое задание", "Запись не найдена")
+                return
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Сохранить техническое задание",
+                f"ТЗ_{row[1]}.pdf", "PDF файлы (*.pdf)")
+            if not path:
+                return
+            from detail_window import DetailWindow
+            from report_data import DataCollector
+            from report_worker import generate_report_async
+            from tz_report import generate_tz_pdf
+            dlg = DetailWindow(self, mode="view")
+            self.load_data_to_dialog(test_id, dlg)
+            data = DataCollector.collect_from_window(dlg)
+            generate_report_async(self, data, path, generate_fn=generate_tz_pdf)
+        except Exception as e:
+            QMessageBox.critical(self, "Ошибка ТЗ", str(e))
+
+    def _logo_bytes(self):
+        """Логотип из встроенных ресурсов (:/logo.png) байтами — для отчётов
+        по серии/линейке. None, если ресурс недоступен."""
+        try:
+            from PySide6.QtCore import QFile, QIODevice
+            f = QFile(":/logo.png")
+            if f.open(QIODevice.OpenModeFlag.ReadOnly):
+                raw = bytes(f.readAll().data())
+                f.close()
+                return raw
+        except Exception:
+            pass
+        return None
+
+    def _generate_series_report(self, group_id: int, series_num: str):
+        """PDF «Отчёт по серии» для серии выбранного испытания (в фоне)."""
+        if not group_id:
+            return
+        try:
+            from series_report_data import collect_series
+            data = collect_series(self.db, group_id)
+        except Exception as e:
+            QMessageBox.critical(self, "Отчёт по серии", f"Не удалось собрать данные серии:\n{e}")
+            return
+        if not data or not data.get("rows"):
+            QMessageBox.information(self, "Отчёт по серии", "В серии нет данных для отчёта.")
+            return
+        logo = self._logo_bytes()
+        if logo is not None:
+            data["logo_bytes"] = logo
+        default = f"Отчёт_по_серии_{str(series_num or data.get('series_number','')).replace(' ', '_')}.pdf"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт по серии", default, "PDF файлы (*.pdf)")
+        if not path:
+            return
+        from series_report import generate_series_pdf
+        from report_worker import generate_report_async
+        generate_report_async(self, data, path, generate_fn=generate_series_pdf)
+
+    def _generate_line_report(self, family_id: int):
+        """PDF «Отчёт по линейке» для линейки выбранного испытания (в фоне)."""
+        if family_id is None:
+            return
+        try:
+            from line_report_data import collect_line
+            data = collect_line(self.db, family_id)
+        except Exception as e:
+            QMessageBox.critical(self, "Отчёт по линейке", f"Не удалось собрать данные:\n{e}")
+            return
+        if not data or not data.get("series"):
+            QMessageBox.information(self, "Отчёт по линейке",
+                                    "В линейке нет серий с данными для отчёта.")
+            return
+        logo = self._logo_bytes()
+        if logo is not None:
+            data["logo_bytes"] = logo
+        default = f"Отчёт_по_линейке_{str(data['family_number']).replace(' ', '_')}.pdf"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт по линейке", default, "PDF файлы (*.pdf)")
+        if not path:
+            return
+        from line_report import generate_line_pdf
+        from report_worker import generate_report_async
+        generate_report_async(self, data, path, generate_fn=generate_line_pdf)
 
     # ─────────────────────────────────────────────────────────────
     #  ПАНЕЛЬ ЧИПОВ (активные фильтры)
@@ -544,11 +683,29 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         binds = []
 
         # === 1. Фильтры по столбцам (правый клик по заголовку) ===
+        # heat и resource в PostgreSQL — BOOLEAN, поэтому фильтр по ним
+        # передаётся как True/False (в меню пользователь видит "Да"/"Нет").
+        BOOL_FILTER_COLS = {"heat_temp": "heat", "resource": "resource"}
         for col_idx, val in self.filters.items():
             col = self.col_names[col_idx]
-            if col == "heat_temp":
-                conditions.append("heat = ?")
-                binds.append("Да" if val == "Да" else "Нет")
+            if col in BOOL_FILTER_COLS:
+                conditions.append(f"{BOOL_FILTER_COLS[col]} = ?")
+                binds.append(val == "Да")
+            elif col == "series":
+                # Виртуальная колонка: серия хранится в test_groups через members.
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM test_group_members m "
+                    "JOIN test_groups g ON g.id = m.group_id "
+                    "WHERE m.test_id = tests.id AND g.series_number = ?)")
+                binds.append(val)
+            elif col == "family":
+                # Виртуальная колонка: линейка через group.family_id → test_families.
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM test_group_members m "
+                    "JOIN test_groups g ON g.id = m.group_id "
+                    "JOIN test_families f ON f.id = g.family_id "
+                    "WHERE m.test_id = tests.id AND f.family_number = ?)")
+                binds.append(val)
             else:
                 conditions.append(f"{col} = ?")
                 binds.append(val)
@@ -560,11 +717,19 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             # Разбиваем по * — каждый фрагмент должен встречаться хоть в одном поле
             parts = [p.strip() for p in search_text.split('*') if p.strip()]
             search_cols = ["test_number", "test_name", "dn", "pn", "test_type", "status", "goal", "conclusion"]
+            # Поиск по номеру серии: серия хранится не в tests, а в test_groups
+            # (через test_group_members), поэтому ищем её отдельным EXISTS-подзапросом.
+            series_cond = ("EXISTS (SELECT 1 FROM test_group_members m "
+                           "JOIN test_groups g ON g.id = m.group_id "
+                           "WHERE m.test_id = tests.id "
+                           "AND LOWER(g.series_number) LIKE LOWER(?))")
             for part in parts:
                 like_val = f"%{part}%"
-                sub_conds = " OR ".join([f"LOWER({col}) LIKE LOWER(?)" for col in search_cols])
-                conditions.append(f"({sub_conds})")
+                # CAST(... AS TEXT): dn/pn теперь INTEGER — LOWER() к числу в PostgreSQL нельзя
+                col_conds = [f"LOWER(CAST({col} AS TEXT)) LIKE LOWER(?)" for col in search_cols]
+                conditions.append("(" + " OR ".join(col_conds + [series_cond]) + ")")
                 binds.extend([like_val] * len(search_cols))
+                binds.append(like_val)   # bind для series_cond
 
         # === 3. Фильтр по периоду ===
         period_idx = getattr(self, '_period_filter_idx', 0)
@@ -622,19 +787,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         sort_map = {
             0: "test_number",
             1: "series",
-            2: "dn",
-            3: "pn",
-            4: "test_type",
-            5: "resource",
-            6: "heat",
-            7: "test_name",
-            8: "tests.date_start",   # ISO YYYY-MM-DD в таблице → хронологический порядок
-            9: "tests.date_end",     # ISO YYYY-MM-DD в таблице → хронологический порядок
-            10: "status",
-            11: "id"
+            2: "family",
+            3: "dn",
+            4: "pn",
+            5: "test_type",
+            6: "resource",
+            7: "heat",
+            8: "test_name",
+            9: "tests.date_start",   # ISO YYYY-MM-DD в таблице → хронологический порядок
+            10: "tests.date_end",    # ISO YYYY-MM-DD в таблице → хронологический порядок
+            11: "status",
+            12: "id"
         }
         # Колонки с числовым значением в текстовом поле
-        NUMERIC_COLS = {2, 3}   # DN, PN
+        NUMERIC_COLS = {3, 4}   # DN, PN
 
         # 3. Определяем порядок сортировки
         for col_idx in self.sort_columns:
@@ -643,7 +809,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             if col_idx == 0:  # № — по году, потом по порядковому номеру
                 sort_parts.append(f"SUBSTR(test_number, 1, 2) {order}")
                 sort_parts.append(f"CAST(SUBSTR(test_number, 4) AS INTEGER) {order}")
-            elif col_idx == 6:  # Нагрев
+            elif col_idx == 7:  # Нагрев
                 sort_parts.append(f"heat {order}, temp {order}")
             elif col_idx in NUMERIC_COLS:
                 # DN и PN — числа в TEXT-поле, кастим для правильной сортировки
@@ -664,13 +830,22 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                     WHERE m.test_id = tests.id AND g.series_number IS NOT NULL
                     LIMIT 1
                 ), '—') AS series,
-                dn, pn, test_type, resource,
-                CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
+                COALESCE((
+                    SELECT f.family_number
+                    FROM test_group_members m
+                    JOIN test_groups g ON g.id = m.group_id
+                    JOIN test_families f ON f.id = g.family_id
+                    WHERE m.test_id = tests.id AND f.family_number IS NOT NULL
+                    LIMIT 1
+                ), '—') AS family,
+                dn, pn, test_type,
+                CASE WHEN resource THEN 'Да' ELSE 'Нет' END AS resource,
+                CASE WHEN heat THEN 'Да, ' || COALESCE(temp::text, '') || '°C' ELSE 'Нет' END AS heat_temp,
                 test_name,
-                CASE WHEN date_start != '' AND date_start IS NOT NULL
-                     THEN strftime('%d.%m.%Y', date_start) ELSE '' END AS date_start,
-                CASE WHEN date_end != '' AND date_end IS NOT NULL
-                     THEN strftime('%d.%m.%Y', date_end) ELSE '' END AS date_end,
+                CASE WHEN date_start IS NOT NULL
+                     THEN to_char(date_start, 'DD.MM.YYYY') ELSE '' END AS date_start,
+                CASE WHEN date_end IS NOT NULL
+                     THEN to_char(date_end, 'DD.MM.YYYY') ELSE '' END AS date_end,
                 status, id
             FROM tests{where_clause}
             ORDER BY {sort_col}
@@ -685,7 +860,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.model.setQuery(query)  # Установка результата в модель
 
         # 5. Устанавливаем заголовки таблицы
-        headers = ["№", "Серия", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Результат", "ID"]
+        headers = ["№", "Серия", "Линейка", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Результат", "ID"]
         for i, h in enumerate(headers):
             self.model.setHeaderData(i, Qt.Orientation.Horizontal, h)
 
@@ -693,8 +868,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         header = self.tableView.horizontalHeader()
         for i, width in enumerate(self.fixed_widths):
             header.resizeSection(i, width)  # Устанавливаем ширину
-            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == 7 else QHeaderView.ResizeMode.Fixed)  # Название — растяжимая
-        header.setSectionHidden(11, True)  # Скрываем колонку ID
+            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == 8 else QHeaderView.ResizeMode.Fixed)  # Название — растяжимая
+        header.setSectionHidden(12, True)  # Скрываем колонку ID
 
         # 7. Обновляем информацию о страницах (Пагинация)
         self.update_page_info()
@@ -707,8 +882,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def show_filter_menu(self, pos):     # Отображение меню фильтрации
         header = self.tableView.horizontalHeader()
         logical_index = header.logicalIndexAt(pos)
-        # Только для нужных колонок
-        if logical_index not in [2, 3, 4, 5, 6, 10]:  # DN, PN, test_type, resource, heat_temp, result
+        # Только для нужных колонок (после «Серия»/«Линейка» индексы сдвинуты)
+        # 1 series, 2 family, 3 DN, 4 PN, 5 test_type, 6 resource, 7 heat_temp, 11 result
+        if logical_index not in [1, 2, 3, 4, 5, 6, 7, 11]:
             return
 
         unique_values = self.get_unique_values(logical_index)
@@ -729,11 +905,20 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def get_unique_values(self, col_index):     # Получение уникальных значений для колонки БЕЗ учёта текущих фильтров
         col = self.col_names[col_index]
-        if col == "heat_temp":
+        # heat и resource в БД — BOOLEAN; в меню фильтра показываем "Да"/"Нет"
+        if col in ("heat_temp", "resource"):
             return ["Да", "Нет"]
-        
-        # Убираем фильтры, чтобы видеть ВСЕ возможные значения
-        query_str = f"SELECT DISTINCT {col} FROM tests WHERE {col} IS NOT NULL ORDER BY {col}"
+
+        # Виртуальные колонки (нет в tests) — берём значения из своих таблиц.
+        if col == "series":
+            query_str = ("SELECT DISTINCT series_number FROM test_groups "
+                         "WHERE series_number IS NOT NULL ORDER BY series_number")
+        elif col == "family":
+            query_str = ("SELECT DISTINCT family_number FROM test_families "
+                         "WHERE family_number IS NOT NULL ORDER BY family_number")
+        else:
+            # Убираем фильтры, чтобы видеть ВСЕ возможные значения
+            query_str = f"SELECT DISTINCT {col} FROM tests WHERE {col} IS NOT NULL ORDER BY {col}"
         query = QSqlQuery(self.db.db)
         if not query.exec(query_str):
             print(f"Error getting unique values: {query.lastError().text()}")
@@ -818,9 +1003,21 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                         WHERE m.test_id = tests.id AND g.series_number IS NOT NULL
                         LIMIT 1
                     ), '—') AS series,
-                    dn, pn, test_type, resource,
-                    CASE WHEN heat = 'Да' THEN 'Да, ' || temp || '°C' ELSE 'Нет' END AS heat_temp,
-                    test_name, date_start, date_end, status
+                    COALESCE((
+                        SELECT f.family_number
+                        FROM test_group_members m
+                        JOIN test_groups g ON g.id = m.group_id
+                        JOIN test_families f ON f.id = g.family_id
+                        WHERE m.test_id = tests.id AND f.family_number IS NOT NULL
+                        LIMIT 1
+                    ), '—') AS family,
+                    dn, pn, test_type,
+                    CASE WHEN resource THEN 'Да' ELSE 'Нет' END AS resource,
+                    CASE WHEN heat THEN 'Да, ' || COALESCE(temp::text, '') || '°C' ELSE 'Нет' END AS heat_temp,
+                    test_name,
+                    CASE WHEN date_start IS NOT NULL THEN to_char(date_start, 'DD.MM.YYYY') ELSE '' END AS date_start,
+                    CASE WHEN date_end IS NOT NULL THEN to_char(date_end, 'DD.MM.YYYY') ELSE '' END AS date_end,
+                    status
                 FROM tests{where_clause}
                 ORDER BY {sort_col}
             """
@@ -829,10 +1026,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             for i, val in enumerate(binds):
                 query.bindValue(i, val)
             query.exec()
-            headers = ["№", "Серия", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Статус"]
+            headers = ["№", "Серия", "Линейка", "DN", "PN", "Вид испытания", "Ресурс", "Нагрев", "Название", "Дата начала", "Дата окончания", "Статус"]
             rows = []
             while query.next():
-                rows.append([query.value(i) for i in range(11)])
+                rows.append([query.value(i) for i in range(12)])
             df = pd.DataFrame(rows, columns=headers)
             df.to_excel(path, index=False)
             QMessageBox.information(self, "Экспорт", f"Файл сохранён:\n{path}")
@@ -1011,7 +1208,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
             # === КОНСТРУКЦИЯ ===
             construction_text = dialog.textEditConstruction.toPlainText() if dialog.textEditConstruction else ""
-            construction_photos = ','.join([
+            # Разделитель путей — '\n', а НЕ запятая: имена файлов могут содержать
+            # запятую (напр. "Клапан №11, шаровый КШ11.png") и тогда путь рвётся.
+            construction_photos = '\n'.join([
                 dialog.listWidgetPhotos.item(i).data(Qt.ItemDataRole.UserRole)
                 for i in range(dialog.listWidgetPhotos.count())
             ]) if dialog.listWidgetPhotos else ""
@@ -1091,7 +1290,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
             # === АНАЛИЗ И ЗАКЛЮЧЕНИЕ ===
             analysis_text = dialog.textEditAnalysis.toPlainText() if dialog.textEditAnalysis else ""
-            analysis_photos = ','.join([
+            # Разделитель '\n' (см. пояснение выше для construction_photos).
+            analysis_photos = '\n'.join([
                 dialog.listWidgetPhotos_2.item(i).data(Qt.ItemDataRole.UserRole)
                 for i in range(dialog.listWidgetPhotos_2.count())
             ]) if dialog.listWidgetPhotos_2 else ""
@@ -1191,6 +1391,18 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             }
             control_json = json.dumps(control, ensure_ascii=False)
 
+            # === ЗАМЕЧАНИЯ + РАБОЧАЯ СРЕДА ПО ЭТАПАМ ===
+            remarks = dialog.textEditRemarks.toPlainText() if hasattr(dialog, 'textEditRemarks') else ""
+            def _medium(name):
+                w = getattr(dialog, name, None)
+                return w.currentText() if w else ""
+            media_low_input   = _medium('comboBoxMediumLow_input')
+            media_high_input  = _medium('comboBoxMediumHigh_input')
+            media_low_inter   = _medium('comboBoxMediumLow_intermediate')
+            media_high_inter  = _medium('comboBoxMediumHigh_intermediate')
+            media_low_output  = _medium('comboBoxMediumLow_output')
+            media_high_output = _medium('comboBoxMediumHigh_output')
+
             # === ВОЗВРАЩАЕМ КОРТЕЖ ===
             return (
                 dn,                    # 0
@@ -1228,6 +1440,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 torque_output_json,    # 32
                 defects_json,          # 33
                 control_json,          # 34
+                remarks,               # 35  ← textEditRemarks
+                media_low_input,       # 36  ← comboBoxMediumLow_input
+                media_high_input,      # 37  ← comboBoxMediumHigh_input
+                media_low_inter,       # 38  ← comboBoxMediumLow_intermediate
+                media_high_inter,      # 39  ← comboBoxMediumHigh_intermediate
+                media_low_output,      # 40  ← comboBoxMediumLow_output
+                media_high_output,     # 41  ← comboBoxMediumHigh_output
             )
 
         except Exception as e:
@@ -1240,7 +1459,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if not selection_model or not selection_model.selectedRows():
             return
         row = selection_model.selectedRows()[0].row()
-        test_id_index = self.model.index(row, 11)
+        test_id_index = self.model.index(row, 12)
         test_id = int(self.model.data(test_id_index))
 
         dialog = DetailWindow(self, mode="edit")
@@ -1303,14 +1522,17 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 dialog.tableWidgetSpec.setRowCount(len(object_items))
                 for r, item in enumerate(object_items):
                     for c, val in enumerate(item):
-                        dialog.tableWidgetSpec.setItem(r, c, QTableWidgetItem(val or ""))
+                        cell = QTableWidgetItem(val or "")
+                        cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        dialog.tableWidgetSpec.setItem(r, c, cell)
             if dialog.textEditConstruction:
                 dialog.textEditConstruction.setPlainText(row[13])  # Конструкция
             if dialog.listWidgetPhotos:
-                photos = row[14].split(',') if row[14] else []  # Фото конструкции
-                for path in photos:
-                    if os.path.exists(path):
-                        dialog.add_thumbnail_item(QIcon(QPixmap(path)), os.path.basename(path), path, dialog.listWidgetPhotos)
+                photos = row[14].split('\n') if row[14] else []  # Фото конструкции
+                # Фоновая загрузка — окно открывается сразу, миниатюры «доезжают»
+                # следом (сетевые файлы читаются не в GUI-потоке). Воркер сам
+                # пропускает несуществующие/битые пути.
+                dialog._spawn_photo_worker(photos, dialog.listWidgetPhotos)
             if dialog.textEditTasks:
                 dialog.textEditTasks.setPlainText(row[15])  # Задачи
             def json_to_table(json_str, table):  # Конвертация JSON в таблицу
@@ -1324,7 +1546,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                     table.setRowCount(len(data))
                 for r, row_data in enumerate(data):
                     for c, val in enumerate(row_data):
-                        table.setItem(r, c, QTableWidgetItem(val or ""))
+                        cell = QTableWidgetItem(val or "")
+                        # Центрируем при загрузке — иначе после повторного открытия
+                        # ячейки становились по левому краю (при первичном заполнении
+                        # они центрированы настройкой таблицы).
+                        cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        table.setItem(r, c, cell)
             json_to_table(row[16], dialog.tableWidget)  # Входной контроль
             json_to_table(row[17], dialog.tableWidget_2)  # Промежуточный
             json_to_table(row[18], dialog.tableWidget_3)  # Выходной
@@ -1365,10 +1592,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             if dialog.textEditAnalysis:
                 dialog.textEditAnalysis.setPlainText(row[20])  # Анализ
             if dialog.listWidgetPhotos_2:
-                analysis_photos = row[21].split(',') if row[21] else []  # Фото анализа
-                for path in analysis_photos:
-                    if os.path.exists(path):
-                        dialog.add_thumbnail_item(QIcon(QPixmap(path)), os.path.basename(path), path, dialog.listWidgetPhotos_2)
+                analysis_photos = row[21].split('\n') if row[21] else []  # Фото анализа
+                # Фоновая загрузка (см. пояснение для listWidgetPhotos выше).
+                dialog._spawn_photo_worker(analysis_photos, dialog.listWidgetPhotos_2)
             if dialog.textEditConclusion:
                 dialog.textEditConclusion.setPlainText(row[22])  # Заключение
             if hasattr(dialog, 'dateEditLastModified') and row[23]:
@@ -1460,8 +1686,24 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                     dialog.lineEditOpenTime.setText(control.get('open_time', ''))
                     dialog.lineEditCloseTime.setText(control.get('close_time', ''))
 
+            # === Замечания + рабочая среда по этапам (поля 37..43, добавлены при миграции) ===
+            if hasattr(dialog, 'textEditRemarks') and len(row) > 37:
+                dialog.textEditRemarks.setPlainText(row[37] or "")
+            for _name, _idx in (
+                ('comboBoxMediumLow_input',         38),
+                ('comboBoxMediumHigh_input',        39),
+                ('comboBoxMediumLow_intermediate',  40),
+                ('comboBoxMediumHigh_intermediate', 41),
+                ('comboBoxMediumLow_output',        42),
+                ('comboBoxMediumHigh_output',       43),
+            ):
+                _w = getattr(dialog, _name, None)
+                if _w and len(row) > _idx and row[_idx]:
+                    _i = _w.findText(row[_idx])
+                    _w.setCurrentIndex(_i) if _i >= 0 else _w.setCurrentText(row[_idx])
+
         dialog.test_id = test_id
-   
+
         test_number = str(row[1]) if row and len(row) > 1 and row[1] else None  # Получаем строковый номер испытания
 
         if hasattr(dialog, 'update_test_number_display'):
@@ -1519,10 +1761,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             QMessageBox.warning(self, "Удаление", "Выберите запись для удаления")
             return
         row = current_index.row()
-        test_id_index = self.model.index(row, 11)
+        test_id_index = self.model.index(row, 12)
         test_id = int(self.model.data(test_id_index, Qt.ItemDataRole.DisplayRole))
         # Получаем название для подтверждения
-        name_index = self.model.index(row, 7)
+        name_index = self.model.index(row, 8)
         name = self.model.data(name_index) or ""
         reply = QMessageBox.question(
             self, "Подтверждение удаления",
@@ -1536,7 +1778,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def open_detail_window(self, index: QModelIndex):
         row_idx = index.row()
-        test_id_index = self.model.index(row_idx, 11)
+        test_id_index = self.model.index(row_idx, 12)
         test_id = int(self.model.data(test_id_index))
 
         dialog = DetailWindow(self, mode="view")
@@ -1622,6 +1864,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def toggle_theme(self, checked: bool):
         """Переключает тему оформления всего приложения и запоминает выбор."""
         name = 'dark' if checked else 'light'
+        heartbeat.set_action(f"toggle_theme → {name}")
         AppStyle.apply_theme(name)          # применяет ко всем открытым окнам
         self._apply_statusbar_style()       # статус-бар со своим stylesheet — обновляем отдельно
         self.chkTheme.setText("☀  Светлая тема" if checked else "🌙  Тёмная тема")
@@ -1629,25 +1872,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.db.set_setting('theme', name)
         except Exception as e:
             print(f"Не удалось сохранить тему: {e}")
+        heartbeat.set_action("toggle_theme завершён")
+        try:
+            self.db.set_setting('theme', name)
+        except Exception as e:
+            print(f"Не удалось сохранить тему: {e}")
 
     def eventFilter(self, obj, event):
-        """Поднимает окно наверх при клике/активации.
-
-        Защита от реентрантности: raise_()/activateWindow() сами могут
-        синхронно породить новое событие WindowActivate (например, когда
-        смена темы перекрашивает системный titlebar через SetWindowPos —
-        см. AppStyle.apply_native_titlebar). Без флага _activating это
-        приводило к бесконечной рекурсии активации окна и подвисанию
-        программы (закрыть можно было только через диспетчер задач).
-        """
-        if obj == self and event.type() in (QEvent.Type.WindowActivate, QEvent.Type.MouseButtonPress):
-            if not self._activating:
-                self._activating = True
-                try:
-                    self.raise_()
-                    self.activateWindow()
-                finally:
-                    self._activating = False
         return super().eventFilter(obj, event)
 
     def edit_test_by_id(self, test_id: int):
@@ -1686,12 +1917,44 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    # Явный AppUserModelID — Windows группирует ВСЕ окна приложения под одной
+    # иконкой на панели задач (main + все detail_window показываются миниатюрами
+    # при наведении), а не под python.exe.
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RRS.ValveExpo.App")
+        except Exception:
+            pass
     # Логотип компании — заголовок окна + панель задач (для всех окон приложения)
-    app.setWindowIcon(QIcon("icons/logo.ico"))
+    app.setWindowIcon(QIcon(":/icons/logo.ico"))
+
+    # Подсказки (tooltip) — в тёмной теме по умолчанию тёмный текст на тёмном фоне,
+    # почти не видно. Задаём читаемый стиль глобально для всего приложения.
+    app.setStyleSheet(app.styleSheet() + """
+        QToolTip {
+            color: #F0F3F8;
+            background-color: #2A3040;
+            border: 1px solid #5A6B82;
+            border-radius: 4px;
+            padding: 4px 7px;
+            font: 12px 'Segoe UI';
+        }
+    """)
+
+    reset_log()
+    heartbeat.start()   # watchdog зависаний (см. debug_log.py)
 
     # === Запуск приложения ===
     window = MainWindow()
-    window.show()
+    window.showMaximized()
     # Системный заголовок окна перекрашиваем под тему уже после показа окна
     AppStyle.apply_native_titlebar(window)
+
+    # Стресс-тест: если VALVE_STRESS_TEST=1 — автоматически молотим смену темы
+    # и открытие/закрытие окон, чтобы ловить зависания без ручных кликов.
+    if os.environ.get("VALVE_STRESS_TEST") == "1":
+        from stress_test import run_stress_test
+        run_stress_test(window)
+
     sys.exit(app.exec())
