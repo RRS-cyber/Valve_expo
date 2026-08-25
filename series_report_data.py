@@ -245,6 +245,12 @@ def collect_series(db, group_id: int) -> dict:
     else:
         verdict = last_status or "—"
 
+    # Подписант «Подготовил» = последний редактор серии (последнее по прогрессии
+    # испытание), дата = его дата изменения. «Утвердил» — утверждающий (can_approve).
+    last_test = tests[ordered[-1]]
+    prepared_by = last_test.get("modified_by") or ""
+    sign_date = _fmt_date((last_test.get("last_modified") or "")[:10])
+
     return {
         "org_name": ORG_NAME,
         "series_number": db.get_series_number(group_id) or "—",
@@ -260,4 +266,7 @@ def collect_series(db, group_id: int) -> dict:
         "failed_count": failed_count,
         "verdict": verdict,
         "rows": rows,
+        "prepared_by": prepared_by,   # для отчёта линейки (последняя серия)
+        "sign_date": sign_date,
+        "signers": db.build_series_signers(prepared_by, sign_date),
     }

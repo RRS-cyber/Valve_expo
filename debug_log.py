@@ -23,7 +23,10 @@ import faulthandler
 import threading
 from datetime import datetime
 
-_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug.log")
+from app_paths import log_dir
+# В собранном .exe пишем в %LOCALAPPDATA%\ValveExpo (per-user), чтобы машины с
+# сетевого шара не толкались в один общий debug.log. В dev — в корне проекта.
+_LOG_PATH = os.path.join(log_dir(), "debug.log")
 _ENABLED = os.environ.get("VALVE_DEBUG", "1") != "0"
 
 # Порог зависания: если главный поток "молчит" дольше — считаем, что завис.

@@ -4,16 +4,19 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QTableWidgetItem, QListWidgetItem,
     QAbstractItemView, QPushButton, QLabel, QListWidget, QTableView, QVBoxLayout,
     QHeaderView, QApplication, QComboBox, QMessageBox, QHeaderView as QHeaderViewClass,
-    QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget, QButtonGroup
+    QInputDialog, QLineEdit, QHBoxLayout, QSplitter, QWidget, QButtonGroup,
+    QScrollArea
 )
-from PySide6.QtGui import QPixmap, QIcon, QDesktopServices, QImage
-from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QUrl
+from PySide6.QtGui import QPixmap, QIcon, QImage, QTransform
+from PySide6.QtCore import QSize, Qt, QThread, Signal, QObject, QDir, QDateTime, QDate, QEvent, QTimer
 from PySide6.QtSql import QSqlQuery, QSqlQueryModel
 from ui.detail_window_ui import Ui_DetailWindow
 import resources_rc  # noqa: F401 — регистрирует встроенные ресурсы :/... (схемы нагружения)
+from app_paths import to_unc_path
 # report (reportlab) и report_data — тяжёлые/условные импорты, подключаются лениво
 # внутри generate_report(), чтобы не тормозить открытие окна детализации
 from Styles import AppStyle
+from debug_log import log
 
 
 # Класс-работник для обработки изображений в фоне.
@@ -46,7 +49,106 @@ class ImageProcessorWorker(QObject):
             filename = os.path.basename(path)
             self.image_ready.emit(thumbnail, filename, path)
         self.finished.emit()
- 
+
+
+class _PhotoViewer(QScrollArea):
+    """Просмотрщик фото с зумом (колесо, центр под курсором) и панорамой (drag).
+
+    Держит оригинальный QPixmap, показывает его в QLabel масштабированным по
+    текущему коэффициенту; QScrollArea даёт прокрутку, когда фото больше окна.
+    """
+    _MIN, _MAX = 0.05, 8.0
+
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(parent)
+        self._orig = pixmap
+        self._rotation = 0        # угол поворота (0/90/180/270), только для просмотра
+        self._rotated = pixmap    # кэш повёрнутого оригинала (пересчёт только при повороте)
+        self._scale = 1.0
+        self._fitted = False
+        self._pan_start = None
+        self._label = QLabel()
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWidget(self._label)
+        self.setWidgetResizable(False)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet("QScrollArea { background: #202531; }")
+        self._label.installEventFilter(self)
+        self._apply()
+
+    # -- масштаб --------------------------------------------------------------
+    def _apply(self):
+        base = self._rotated
+        w = max(1, int(base.width() * self._scale))
+        h = max(1, int(base.height() * self._scale))
+        self._label.setPixmap(base.scaled(
+            w, h, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation))
+        self._label.resize(w, h)
+
+    # -- поворот (только просмотр, оригинал на диске не меняется) --------------
+    def rotate(self, delta: int):
+        self._rotation = (self._rotation + delta) % 360
+        self._rotated = (self._orig if self._rotation == 0
+                         else self._orig.transformed(
+                             QTransform().rotate(self._rotation),
+                             Qt.TransformationMode.SmoothTransformation))
+        self.fit()   # после поворота подгоняем под окно (иначе съедет прокрутка)
+
+    def set_scale(self, scale: float):
+        self._scale = max(self._MIN, min(self._MAX, scale))
+        self._apply()
+
+    def zoom_by(self, factor: float):
+        self.set_scale(self._scale * factor)
+
+    def fit(self):
+        vp = self.viewport().size()
+        base = self._rotated
+        if base.width() and base.height():
+            s = min(vp.width() / base.width(),
+                    vp.height() / base.height())
+            self.set_scale(min(s, 1.0))  # по размеру, но не крупнее 100%
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._fitted:          # первичная подгонка, когда известен размер окна
+            self._fitted = True
+            self.fit()
+
+    # -- события мыши на изображении -----------------------------------------
+    def eventFilter(self, obj, ev):
+        if obj is self._label:
+            t = ev.type()
+            if t == QEvent.Type.Wheel:
+                self._wheel(ev); return True
+            if t == QEvent.Type.MouseButtonPress:
+                self._pan_start = ev.globalPosition()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor); return True
+            if t == QEvent.Type.MouseMove and self._pan_start is not None:
+                d = ev.globalPosition() - self._pan_start
+                self._pan_start = ev.globalPosition()
+                self.horizontalScrollBar().setValue(
+                    self.horizontalScrollBar().value() - int(d.x()))
+                self.verticalScrollBar().setValue(
+                    self.verticalScrollBar().value() - int(d.y()))
+                return True
+            if t == QEvent.Type.MouseButtonRelease:
+                self._pan_start = None
+                self.setCursor(Qt.CursorShape.ArrowCursor); return True
+        return super().eventFilter(obj, ev)
+
+    def _wheel(self, ev):
+        """Зум с сохранением точки под курсором."""
+        p = ev.position()   # координаты внутри label (= координаты содержимого)
+        hbar, vbar = self.horizontalScrollBar(), self.verticalScrollBar()
+        vp_x, vp_y = p.x() - hbar.value(), p.y() - vbar.value()
+        rel_x = p.x() / max(1, self._label.width())
+        rel_y = p.y() / max(1, self._label.height())
+        self.zoom_by(1.25 if ev.angleDelta().y() > 0 else 0.8)
+        hbar.setValue(int(rel_x * self._label.width() - vp_x))
+        vbar.setValue(int(rel_y * self._label.height() - vp_y))
+
 
 class DetailWindow(QDialog, Ui_DetailWindow):
 
@@ -95,6 +197,8 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         self.test_id: Optional[int] = None  # Для хранения ID записи из БД
         self._thread = None
         self._worker = None
+        self._lock_held = False   # держим ли замок редактирования (test_locks)
+        self._lock_timer = None   # QTimer для продления замка (пульс)
 
         # Заполняем ComboBox имеющимися методиками из БД
         if hasattr(self, 'comboBoxTestMethodology'):
@@ -183,12 +287,18 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         
         if hasattr(self, 'tableWidget_4'): # Таблица в табе "Испытание" - "Циклы"
             self.tableWidget_4.setRowCount(2)
-            self.tableWidget_4.setColumnCount(4)
-            self.tableWidget_4.setHorizontalHeaderLabels(["Прямой левый", "Реверс левый", "Прямой правый", "Реверс правый"])
+            self.tableWidget_4.setColumnCount(5)
+            self.tableWidget_4.setHorizontalHeaderLabels(
+                ["Левый прямой", "Левый реверс", "Правый прямой", "Правый реверс",
+                 "Одновременное нагружение:\nлевый прямой + правый прямой"])
             self.tableWidget_4.setVerticalHeaderLabels(["Перепад давления","Количество циклов"])
-            self.tableWidget_4.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # Растяжка столбцов равномерно
+            h4 = self.tableWidget_4.horizontalHeader()
+            for c in range(4):  # Первые 4 столбца — одинаковой фиксированной ширины
+                h4.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
+                # h4.resizeSection(c, 180)
+            h4.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)  # 5-й забирает остаток — выходит шире
             self.tableWidget_4.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)  # Высота строк по содержимому — как у остальных таблиц
-            self.tableWidget_4.horizontalHeader().setFixedHeight(40)
+            self.tableWidget_4.horizontalHeader().setFixedHeight(48)  # Под 2-строчный заголовок 5-го столбца
             self.tableWidget_4.verticalHeader().setFixedWidth(200)  # Ширина достаточная для "Перепад давления (при ресурсе)"
             self._setup_table_selection(self.tableWidget_4)  # Делегат — выравнивание не теряется после загрузки
             
@@ -442,6 +552,9 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         filepaths, _ = QFileDialog.getOpenFileNames(self, "Выберите изображения", "", "Images (*.png *.jpg *.jpeg *.bmp)")
         if not filepaths:
             return
+        # Фото лежат на сетевом сервере. Если выбрали через подключённый диск (Z:\),
+        # переводим путь в UNC (\\server\share\...) — иначе на других машинах не откроется.
+        filepaths = [to_unc_path(p) for p in filepaths]
         self._spawn_photo_worker(filepaths, list_widget, button=button)
 
     def on_add_methodology(self): # Добавляет методику
@@ -491,14 +604,68 @@ class DetailWindow(QDialog, Ui_DetailWindow):
         label.setText(text)
 
     def open_full_photo(self, item: QListWidgetItem):
-        """Открывает фото в системном просмотрщике (двойной клик)"""
+        """Двойной клик — открывает фото в полный размер во ВСТРОЕННОМ окне.
+
+        Раньше открывали через системный просмотрщик (QDesktopServices/ShellExecute),
+        но это зависит от файловых ассоциаций Windows: на офисных машинах у .jpeg
+        часто нет ассоциации → ShellExecute падает с ошибкой 31 (SE_ERR_NOASSOC) и
+        в собранной версии «ничего не происходит». QPixmap читает изображение сам
+        (тот же путь уже грузится для превью), поэтому формат/ассоциации не важны.
+        """
         if not item:
             return
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if path and os.path.exists(path):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-        else:
-            QMessageBox.warning(self, "Файл не найден", f"Файл не найден:\n{path}")
+        # Обрезаем случайные пробелы/переводы строки (могли попасть в путь при
+        # старом сохранении через '\n').
+        path = (item.data(Qt.ItemDataRole.UserRole) or "").strip()
+        if not path:
+            QMessageBox.warning(self, "Нет пути", "У этого фото не задан путь к файлу.")
+            return
+        pixmap = QPixmap(path)
+        if pixmap.isNull():
+            if not os.path.exists(path):
+                QMessageBox.warning(self, "Файл не найден", f"Файл не найден:\n{path}")
+            else:
+                QMessageBox.warning(self, "Не удалось открыть",
+                                    f"Не удалось прочитать изображение:\n{path}")
+            return
+        self._show_photo_dialog(pixmap, os.path.basename(path))
+
+    def _show_photo_dialog(self, pixmap: QPixmap, title: str):
+        """Окно с фото: зум (колесо/кнопки) и панорама (перетаскивание)."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+
+        viewer = _PhotoViewer(pixmap, dlg)
+
+        bar = QHBoxLayout()
+        b_out = QPushButton("−")
+        b_in = QPushButton("+")
+        b_100 = QPushButton("100%")
+        b_fit = QPushButton("По размеру")
+        b_rccw = QPushButton("↺ 90°")   # против часовой
+        b_rcw = QPushButton("↻ 90°")    # по часовой
+        for b in (b_out, b_in, b_100, b_fit, b_rccw, b_rcw):
+            b.setFixedHeight(28)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        bar.addWidget(QLabel("Колесо мыши — масштаб · перетаскивание — перемещение"))
+        b_out.clicked.connect(lambda: viewer.zoom_by(0.8))
+        b_in.clicked.connect(lambda: viewer.zoom_by(1.25))
+        b_100.clicked.connect(lambda: viewer.set_scale(1.0))
+        b_fit.clicked.connect(viewer.fit)
+        b_rccw.clicked.connect(lambda: viewer.rotate(-90))
+        b_rcw.clicked.connect(lambda: viewer.rotate(90))
+
+        layout.addLayout(bar)
+        layout.addWidget(viewer, 1)
+
+        screen = QApplication.primaryScreen().availableGeometry()
+        dlg.resize(int(screen.width() * 0.8), int(screen.height() * 0.8))
+        dlg.exec()
 
     def add_thumbnail_item(self, icon: QIcon, filename: str, path: str, list_widget: QListWidget):
         """Добавляет миниатюру в QListWidget — сетка иконок"""
@@ -656,6 +823,63 @@ class DetailWindow(QDialog, Ui_DetailWindow):
                      'btnAddMethodology']:
             w = getattr(self, name, None)
             if w: w.setEnabled(False)
+
+    # ------------------------------------------------------------------
+    #  Блокировка одновременного редактирования (вариант Б: warn + read-only)
+    # ------------------------------------------------------------------
+    def _current_fio(self) -> str:
+        try:
+            return (self._parent.user or {}).get('fio', '') or ''
+        except Exception:
+            return ''
+
+    def try_lock_for_edit(self):
+        """Вызывается после установки test_id в режиме edit. Пытается занять
+        запись. Если занята другим — предупреждаем и переводим окно в режим
+        только чтения. Иначе держим замок и продлеваем его пульсом."""
+        db = getattr(self._parent, 'db', None)
+        if not db or not self.test_id or self.mode != 'edit':
+            log(f"[LOCK] try_lock SKIP: db={bool(db)} test_id={self.test_id} mode={self.mode}")
+            return
+        fio = self._current_fio()
+        holder = db.acquire_test_lock(self.test_id, fio)
+        log(f"[LOCK] try_lock test_id={self.test_id} me='{fio}' -> holder='{holder}'")
+        if holder:
+            QMessageBox.warning(
+                self, "Запись занята",
+                f"Эту запись сейчас редактирует: {holder}.\n\n"
+                f"Она открыта в режиме «только чтение» — сохранить изменения нельзя.")
+            self.mode = "view"                 # чтобы closeEvent не переспрашивал
+            self.setWindowTitle("Детали испытания — Только чтение (занято)")
+            self._set_read_only()
+            self._lock_held = False
+            return
+        # Замок наш — продлеваем раз в минуту и снимаем при закрытии.
+        self._lock_held = True
+        self._lock_timer = QTimer(self)
+        self._lock_timer.setInterval(60_000)
+        self._lock_timer.timeout.connect(self._refresh_lock)
+        self._lock_timer.start()
+        self.finished.connect(self._release_lock)
+
+    def _refresh_lock(self):
+        db = getattr(self._parent, 'db', None)
+        if self._lock_held and db and self.test_id:
+            try:
+                db.refresh_test_lock(self.test_id, self._current_fio())
+            except Exception:
+                pass
+
+    def _release_lock(self, *_):
+        db = getattr(self._parent, 'db', None)
+        if self._lock_held and db and self.test_id:
+            try:
+                db.release_test_lock(self.test_id, self._current_fio())
+            except Exception:
+                pass
+        self._lock_held = False
+        if self._lock_timer:
+            self._lock_timer.stop()
 
     def add_spec_row(self):                      # Добавляет строку в таблицу объектов испытания
         if hasattr(self, 'tableWidgetSpec'):
@@ -1015,10 +1239,10 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             tableWidget.setWordWrap(True)  # Включение переноса слов
             tableWidget.setTextElideMode(Qt.TextElideMode.ElideNone)  # Отключение усечения текста
             name_of_vertical_header = [
-                "Прямой левый",
-                "Реверс левый",
-                "Прямой правый",
-                "Реверс правый"
+                "Левый прямой",
+                "Левый реверс",
+                "Правый прямой",
+                "Правый реверс"
             ]
             for row in range(len(name_of_vertical_header)):  # Цикл по 4 заголовкам
                 item = QTableWidgetItem(name_of_vertical_header[row])  # Создание элемента заголовка
@@ -1083,7 +1307,9 @@ class DetailWindow(QDialog, Ui_DetailWindow):
             return
         combo.clear()
         query = QSqlQuery(self._parent.db.db)
-        query.exec("SELECT fio FROM users ORDER BY fio")
+        # Только активные — архивные не предлагаем для новых назначений
+        # (в старых записях их ФИО остаётся текстом и никуда не девается).
+        query.exec("SELECT fio FROM users WHERE active = TRUE ORDER BY fio")
         while query.next():
             combo.addItem(query.value(0))
     

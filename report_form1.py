@@ -58,7 +58,8 @@ from reportlab.platypus import (
 # ─────────────────────────────────────────────────────────────────────────────
 # ШРИФТЫ
 # ─────────────────────────────────────────────────────────────────────────────
-_FONTS_DIR = os.path.join(os.path.dirname(__file__), "fonts")
+from app_paths import resource_path
+_FONTS_DIR = resource_path("fonts")  # вшивается в бандл (reportlab грузит .ttf по пути)
 
 
 def _register_fonts():

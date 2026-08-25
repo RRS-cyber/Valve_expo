@@ -16,6 +16,7 @@ from typing import Optional
 from Styles import AppStyle # Подключение файла со стилем программы
 from login_window import LoginWindow
 from users_window import UsersWindow
+from version import VERSION_LABEL, SCHEMA_VERSION, APP_VERSION
 from debug_log import log, heartbeat, reset_log
 # EquipmentCatalogDialog (тянет pandas) и AnalyticsWindow (тянет matplotlib) — тяжёлые
 # импорты, подключаются лениво внутри open_equipment_catalog()/open_analytics(),
@@ -75,7 +76,52 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         super().__init__()  # Инициализация родительского класса
 
         self.db = Database()  # Инициализация базы данных
-        
+
+        # === СВЕРКА ВЕРСИИ СТРУКТУРЫ БД ===
+        # База одна на всех; если она мигрирована, а программа старая (или наоборот) —
+        # показываем понятное сообщение вместо будущей SQL-ошибки. db_ver == 0 значит
+        # прочитать не удалось (напр. таблицы schema_version нет) — тогда не мешаем.
+        db_ver = self.db.get_schema_version()
+        if db_ver and db_ver != SCHEMA_VERSION:
+            if db_ver > SCHEMA_VERSION:
+                msg = (f"База данных обновлена (версия структуры v{db_ver}), а эта "
+                       f"программа рассчитана на v{SCHEMA_VERSION}.\n\n"
+                       "Обновите программу до свежей версии (запустите «Обновить.bat» "
+                       "или скопируйте актуальную сборку с общего сервера) и войдите снова.")
+            else:
+                msg = (f"Эта программа рассчитана на версию структуры БД v{SCHEMA_VERSION}, "
+                       f"а в базе сейчас v{db_ver}.\n\n"
+                       "Нужно применить миграцию базы на сервере. Обратитесь к "
+                       "администратору (Рязанов Роман).")
+            QMessageBox.critical(None, "Несовместимая версия базы данных", msg)
+            sys.exit(1)
+
+        # === ГЕЙТ МИНИМАЛЬНОЙ ВЕРСИИ ПРОГРАММЫ ===
+        # На сетевом шаре рядом с эталоном лежит required_version.txt (одна строка —
+        # минимально допустимая версия, напр. "1.1.0"). Путь задаётся в db_config.json
+        # ключом "min_version_file". Файл читаем НАПРЯМУЮ с шара (всегда свежий),
+        # поэтому даже устаревший клиент — в т.ч. после релиза БЕЗ смены схемы —
+        # узнает, что пора обновиться. Недоступен шар/нет файла/нет ключа — не мешаем.
+        required = None
+        try:
+            min_file = (getattr(self.db, 'cfg', {}) or {}).get("min_version_file")
+            if min_file:
+                with open(min_file, encoding="utf-8-sig") as f:
+                    required = f.read().strip() or None
+        except Exception:
+            required = None
+        if required:
+            def _vt(v):
+                nums = [int(p) if p.isdigit() else 0
+                        for p in str(v).strip().split(".")[:3]]
+                return tuple(nums + [0] * (3 - len(nums)))
+            if _vt(APP_VERSION) < _vt(required):
+                QMessageBox.critical(
+                    None, "Требуется обновление",
+                    f"Установлена версия {APP_VERSION}, а требуется не ниже {required}.\n\n"
+                    "Запустите «Обновить.bat» с общего сервера, чтобы обновить программу.")
+                sys.exit(1)
+
         # === ЛОГИН ===
         query = QSqlQuery(self.db.db)
         query.exec("SELECT COUNT(*) FROM users")
@@ -100,6 +146,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         role = self.user['role'] # type: ignore
 
         self.setupUi(self)  # Настройка UI из Ui_MainWindow
+        # Версия в заголовке окна — видно, какая сборка стоит на машине
+        self.setWindowTitle(f"{self.windowTitle()} — v{VERSION_LABEL}")
         self.apply_modern_style()
         AppStyle.apply_to_widget(self) # Подключение единого стиля программы
 
@@ -349,6 +397,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             dialog = DetailWindow(self, mode="edit")
             dialog.test_id = test_id
             self.load_data_to_dialog(test_id, dialog)
+            # Блокировка одновременного редактирования: если запись занята другим —
+            # окно перейдёт в режим только чтения (внутри try_lock_for_edit).
+            dialog.try_lock_for_edit()
             dialog.data_saved.connect(lambda: self.save_dialog_data(dialog))
             dialog.finished.connect(lambda r: self.on_detail_finished(dialog, r))
             dialog.show()
@@ -1244,11 +1295,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                     "left_with_body": (dialog.tableWidget_4.item(1, 1) or QTableWidgetItem("")).text(),
                     "right_pipe": (dialog.tableWidget_4.item(1, 2) or QTableWidgetItem("")).text(),
                     "right_with_body": (dialog.tableWidget_4.item(1, 3) or QTableWidgetItem("")).text(),
+                    # 5-й столбец: одновременное нагружение (прямой левый + прямой правый)
+                    "both_direct": (dialog.tableWidget_4.item(1, 4) or QTableWidgetItem("")).text(),
                     "diff_pressure": {
                         "left_pipe": (dialog.tableWidget_4.item(0, 0) or QTableWidgetItem("")).text(),
                         "left_with_body": (dialog.tableWidget_4.item(0, 1) or QTableWidgetItem("")).text(),
                         "right_pipe": (dialog.tableWidget_4.item(0, 2) or QTableWidgetItem("")).text(),
                         "right_with_body": (dialog.tableWidget_4.item(0, 3) or QTableWidgetItem("")).text(),
+                        "both_direct": (dialog.tableWidget_4.item(0, 4) or QTableWidgetItem("")).text(),
                     },
                 }
             # === СТАТУСЫ ГЕРМЕТИЧНОСТИ (затвор + внешняя среда, раздельно, для всех 3 этапов) ===
@@ -1561,11 +1615,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 dialog.tableWidget_4.setItem(1, 1, QTableWidgetItem(cycles.get("left_with_body", "0")))
                 dialog.tableWidget_4.setItem(1, 2, QTableWidgetItem(cycles.get("right_pipe", "0")))
                 dialog.tableWidget_4.setItem(1, 3, QTableWidgetItem(cycles.get("right_with_body", "0")))
+                dialog.tableWidget_4.setItem(1, 4, QTableWidgetItem(cycles.get("both_direct", "0")))
                 diff_pressure = cycles.get("diff_pressure", {})
                 dialog.tableWidget_4.setItem(0, 0, QTableWidgetItem(diff_pressure.get("left_pipe", "")))
                 dialog.tableWidget_4.setItem(0, 1, QTableWidgetItem(diff_pressure.get("left_with_body", "")))
                 dialog.tableWidget_4.setItem(0, 2, QTableWidgetItem(diff_pressure.get("right_pipe", "")))
                 dialog.tableWidget_4.setItem(0, 3, QTableWidgetItem(diff_pressure.get("right_with_body", "")))
+                dialog.tableWidget_4.setItem(0, 4, QTableWidgetItem(diff_pressure.get("both_direct", "")))
             # failure_node: значение per-test, но варианты из общего справочника
             if hasattr(dialog, 'comboBoxFailureNode'):
                 node = cycles.get("failure_node", "")

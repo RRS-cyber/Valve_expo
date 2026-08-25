@@ -31,11 +31,13 @@ def collect_line(db, family_id: int) -> dict:
     all_from, all_to = [], []
     total_tests = 0
     dn = pn = ""
+    last_s = None   # последняя непустая серия — для подписанта «Подготовил» линейки
 
     for gid in group_ids:
         s = collect_series(db, gid)
         if not s:
             continue
+        last_s = s
         rows = s["rows"]
         # Итог серии = статус финального (последнего в прогрессии) испытания.
         last_status = rows[-1]["conclusion_status"] if rows else "—"
@@ -90,6 +92,10 @@ def collect_line(db, family_id: int) -> dict:
         # Итог линейки — статус последней (по прогрессии) серии.
         "verdict_status": series_blocks[-1]["verdict_status"],
         "series": series_blocks,
+        # Подписанты линейки: «Подготовил» = последний редактор последней серии,
+        # «Утвердил» = утверждающий; дата — дата изменения того же испытания.
+        "signers": db.build_series_signers(
+            (last_s or {}).get("prepared_by", ""), (last_s or {}).get("sign_date", "")),
         # logo_bytes добавляет вызывающая сторона (Qt) — байты :/logo.png.
         "logo_bytes": None,
     }

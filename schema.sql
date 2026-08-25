@@ -14,6 +14,7 @@ BEGIN;
 
 -- ---------- ЧИСТКА (в порядке, не важном благодаря CASCADE) ----------
 DROP TABLE IF EXISTS test_links          CASCADE;
+DROP TABLE IF EXISTS test_locks          CASCADE;
 DROP TABLE IF EXISTS test_group_members  CASCADE;
 DROP TABLE IF EXISTS test_groups         CASCADE;
 DROP TABLE IF EXISTS test_families        CASCADE;
@@ -47,11 +48,16 @@ CREATE TABLE schema_version (
 -- ============================================================
 
 CREATE TABLE users (
-    id       SERIAL PRIMARY KEY,
-    fio      TEXT NOT NULL UNIQUE,
-    password TEXT NOT NULL,                       -- bcrypt-хеш, не открытый пароль
-    role     TEXT NOT NULL DEFAULT 'viewer'
-             CHECK (role IN ('admin','user','viewer'))
+    id          SERIAL PRIMARY KEY,
+    fio         TEXT NOT NULL UNIQUE,
+    password    TEXT NOT NULL,                    -- bcrypt-хеш, не открытый пароль
+    role        TEXT NOT NULL DEFAULT 'viewer'
+                CHECK (role IN ('admin','user','viewer')),
+    position    TEXT,                             -- должность (для подписантов в отчётах)
+    can_approve BOOLEAN NOT NULL DEFAULT FALSE,   -- «может утверждать» (утверждающий)
+    facsimile   BYTEA,                            -- факсимиле (подпись), PNG в БД
+    active      BOOLEAN NOT NULL DEFAULT TRUE     -- FALSE = архивный (скрыт из выбора,
+                                                  -- но данные сохраняются для старых отчётов)
 );
 
 CREATE TABLE defect_catalog (
@@ -307,7 +313,17 @@ CREATE INDEX idx_media_test     ON test_media(test_id);
 CREATE INDEX idx_gm_test        ON test_group_members(test_id);
 CREATE INDEX idx_groups_family  ON test_groups(family_id);
 
+-- ---------- Блокировка одновременного редактирования испытания ----------
+-- Одна строка = один занятый тест. heartbeat обновляется, пока окно открыто;
+-- протухшие замки (старый heartbeat) считаются снятыми.
+CREATE TABLE test_locks (
+    test_id   INTEGER PRIMARY KEY REFERENCES tests(id) ON DELETE CASCADE,
+    fio       TEXT NOT NULL,
+    opened_at TIMESTAMP NOT NULL DEFAULT now(),
+    heartbeat TIMESTAMP NOT NULL DEFAULT now()
+);
+
 -- ---------- Отметка версии схемы ----------
-INSERT INTO schema_version (version) VALUES (3);
+INSERT INTO schema_version (version) VALUES (4);
 
 COMMIT;

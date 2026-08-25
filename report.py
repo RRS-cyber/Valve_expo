@@ -55,7 +55,8 @@ from reportlab.platypus import (
 # ─────────────────────────────────────────────────────────────────────────────
 # ШРИФТЫ
 # ─────────────────────────────────────────────────────────────────────────────
-_FONTS_DIR = os.path.join(os.path.dirname(__file__), "fonts")
+from app_paths import resource_path
+_FONTS_DIR = resource_path("fonts")  # вшивается в бандл (reportlab грузит .ttf по пути)
 
 
 def _register_fonts():
@@ -367,6 +368,36 @@ def _make_numbered_canvas(page_count_holder=None, footer_left: str = ""):
             reportlab_canvas.Canvas.save(self)
 
     return _NumberedCanvas
+
+
+def make_page_number_canvas(page_width, y_mm: float = 8.0):
+    """Переиспользуемый canvas: дорисовывает «Лист N / M» справа внизу на КАЖДОЙ
+    странице. Общее число страниц (M) известно только в save(), поэтому страницы
+    буферизуются, а номер проставляется post-factum. Используется отчётами по
+    серии и линейке (landscape); левый текст колонтитула там рисуется отдельно
+    через onPage-callback."""
+
+    class _PageNumCanvas(reportlab_canvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            reportlab_canvas.Canvas.__init__(self, *args, **kwargs)
+            self._saved_pages = []
+
+        def showPage(self):
+            self._saved_pages.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            total = len(self._saved_pages)
+            for state in self._saved_pages:
+                self.__dict__.update(state)
+                self.setFont(FONT, 7)
+                self.setFillColor(C_LABEL)
+                self.drawRightString(page_width - 14 * mm, y_mm * mm,
+                                      f"Лист {self._pageNumber} / {total}")
+                reportlab_canvas.Canvas.showPage(self)
+            reportlab_canvas.Canvas.save(self)
+
+    return _PageNumCanvas
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1007,8 +1038,9 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
         header_row = ["Параметр"] + [r['name'] for r in resource['rows']]
         row_diff = ["Перепад давления"] + [r['diff_pressure'] for r in resource['rows']]
         row_cyc = ["Количество циклов"] + [r['cycles'] for r in resource['rows']]
+        n = len(resource['rows'])  # число направлений (сейчас 5: 4 обычных + одновременное)
         col0 = page_width * 0.17
-        col_widths = [col0] + [(page_width - col0) / 4] * 4
+        col_widths = [col0] + [(page_width - col0) / n] * n
         table = _simple_table(styles, header_row, [row_diff, row_cyc], col_widths)
         footer_line = Paragraph(
             f"Узел отказа: {resource['failure_node']}"
@@ -1064,12 +1096,8 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
         ('TOPPADDING', (0, 0), (-1, -1), 8), ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
     ]))
 
-    signers = [
-        ("Испытание проводил", conclusion.get('conducted_by') or ''),
-        ("Протокол подготовил", conclusion.get('modified_by') or ''),
-        ("Утвердил", ''),
-    ]
-    sign_block = _signature_block(styles, page_width, signers)
+    # Подписанты приходят готовыми из report_data (роль/ФИО/должность/факсимиле/дата).
+    sign_block = _signature_block(page_width, conclusion.get('signers') or [])
 
     # Реквизиты протокола («Протокол № … · DN … · сформирован автоматически …»)
     # теперь рисуются в нижнем колонтитуле каждой страницы (_make_numbered_canvas),
@@ -1082,33 +1110,61 @@ def _build_elements(data: dict, styles: dict, page_width, left_margin, top_margi
     return E
 
 
-def _signature_block(styles, page_width, signers: list) -> list:
-    """Блок подписей: для каждого подписанта — роль, затем строка из 4 полей
-    (должность / расшифровка / подпись / дата), каждое — линия для заполнения
-    и подпись-пояснение под ней. `signers` — список (роль, расшифровка)."""
-    cap_st = ParagraphStyle('sign_cap', parent=styles['muted'], fontSize=7.5, alignment=TA_CENTER)
-    role_st = ParagraphStyle('sign_role', parent=styles['plain'], fontName=FONT_BOLD, fontSize=9)
-    name_st = ParagraphStyle('sign_name', parent=styles['plain'], fontSize=9, alignment=TA_CENTER)
+def _facsimile_image(fax_bytes, max_w, max_h):
+    """reportlab Image из PNG-байтов факсимиле, вписанный в max_w×max_h (мм уже
+    переданы в пунктах). None — если байтов нет или картинка не читается."""
+    if not fax_bytes:
+        return None
+    try:
+        img = Image(io.BytesIO(fax_bytes))
+        iw, ih = img.imageWidth, img.imageHeight
+        if not iw or not ih:
+            return None
+        scale = min(max_w / iw, max_h / ih)
+        img.drawWidth = iw * scale
+        img.drawHeight = ih * scale
+        return img
+    except Exception:
+        return None
+
+
+def _signature_block(page_width, signers: list) -> list:
+    """Блок подписей. Каждый подписант — dict: role/fio/position/date/facsimile.
+    Строка из 4 полей: должность · ФИО · подпись(факсимиле) · дата — заполнены
+    данными; под каждым полем линия и пояснение. Стили строит сам (не зависит от
+    конкретного отчёта), поэтому переиспользуется протоколом/серией/линейкой.
+    Весь блок держится вместе (KeepTogether в вызывающем коде)."""
+    cap_st = ParagraphStyle('sign_cap', fontName=FONT, fontSize=7.5,
+                            textColor=C_MUTED, alignment=TA_CENTER)
+    role_st = ParagraphStyle('sign_role', fontName=FONT_BOLD, fontSize=9, textColor=C_TEXT)
+    val_st = ParagraphStyle('sign_val', fontName=FONT, fontSize=9,
+                            textColor=C_TEXT, alignment=TA_CENTER)
 
     # доли ширины: [поле, зазор, поле, зазор, поле, зазор, поле]
-    # должность — шире, ФИО — уже.
-    fracs = [0.30, 0.03, 0.20, 0.03, 0.24, 0.03, 0.17]
+    fracs = [0.32, 0.03, 0.24, 0.03, 0.22, 0.03, 0.13]
     widths = [page_width * f for f in fracs]
     field_cols = [0, 2, 4, 6]
     captions = ["(должность)", "(ФИО)", "(подпись)", "(дата)"]
+    row_h = 11 * mm   # высота строки-поля (хватает под факсимиле)
 
     out = []
-    for role, name in signers:
+    for s in signers:
         vals = [''] * 7
-        if name:
-            vals[2] = Paragraph(name, name_st)   # расшифровка — во 2-е поле
+        vals[0] = Paragraph(s.get('position') or '', val_st)
+        vals[2] = Paragraph(s.get('fio') or '', val_st)
+        fax = _facsimile_image(s.get('facsimile'), widths[4] * 0.95, row_h * 0.85)
+        if fax is not None:
+            vals[4] = fax
+        vals[6] = Paragraph(s.get('date') or '', val_st)
+
         cap_cells = [''] * 7
         for ci, cap_text in zip(field_cols, captions):
             cap_cells[ci] = Paragraph(cap_text, cap_st)
 
-        t = Table([vals, cap_cells], colWidths=widths, rowHeights=[6 * mm, None])
+        t = Table([vals, cap_cells], colWidths=widths, rowHeights=[row_h, None])
         cmds = [
-            ('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
+            ('VALIGN', (0, 0), (-1, 0), 'BOTTOM'),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
             ('TOPPADDING', (0, 0), (-1, 0), 0), ('BOTTOMPADDING', (0, 0), (-1, 0), 1),
             ('TOPPADDING', (0, 1), (-1, 1), 1), ('BOTTOMPADDING', (0, 1), (-1, 1), 0),
@@ -1117,7 +1173,7 @@ def _signature_block(styles, page_width, signers: list) -> list:
             cmds.append(('LINEBELOW', (ci, 0), (ci, 0), 0.8, C_TEXT))
         t.setStyle(TableStyle(cmds))
 
-        out.append(Paragraph(role, role_st))
+        out.append(Paragraph(s.get('role') or '', role_st))
         out.append(Spacer(1, 1.5 * mm))
         out.append(t)
         out.append(Spacer(1, 4 * mm))

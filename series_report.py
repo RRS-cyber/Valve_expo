@@ -21,12 +21,13 @@ from reportlab.pdfbase import pdfmetrics
 import io
 
 from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image,
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, KeepTogether,
 )
 
 # Переиспользуем шрифты/цвета/скруглённую таблицу из основного отчёта.
 from report import (
-    _register_fonts, FONT, FONT_BOLD, RoundedTable,
+    _register_fonts, FONT, FONT_BOLD, RoundedTable, make_page_number_canvas,
+    _signature_block,
     C_TEXT, C_MUTED, C_LABEL, C_BORDER, C_BADGE_BG, C_BADGE_TEXT,
     C_HEADER_1,
 )
@@ -304,8 +305,6 @@ def _chronology_table(st, rows: list, page_width):
 # КОЛОНТИТУЛ
 # ─────────────────────────────────────────────────────────────────────────────
 def _make_footer(data: dict):
-    page_w, _ = landscape(A4)
-
     def _footer(canvas, doc):
         canvas.saveState()
         canvas.setFont(FONT, 7)
@@ -313,7 +312,8 @@ def _make_footer(data: dict):
         canvas.drawString(14 * mm, 8 * mm,
                           f"Серия испытаний № {data['series_number']} · "
                           f"{data['product']} · сформировано автоматически из карты испытаний")
-        canvas.drawRightString(page_w - 14 * mm, 8 * mm, f"Лист {doc.page}")
+        # Номер страницы «Лист N / M» рисует make_page_number_canvas (итог известен
+        # только в конце), здесь — только левый текст колонтитула.
         canvas.restoreState()
 
     return _footer
@@ -408,5 +408,13 @@ def generate_series_pdf(data: dict, output_path: str):
         _chronology_table(st, data["rows"], page_width),
     ]
 
+    # Подписи (Подготовил / Утвердил) — обе держатся вместе (KeepTogether),
+    # чтобы не разрывались между листами (переносятся на следующий лист парой).
+    signers = data.get("signers") or []
+    if signers:
+        E.append(Spacer(1, 8 * mm))
+        E.append(KeepTogether(_signature_block(page_width, signers)))
+
     footer = _make_footer(data)
-    doc.build(E, onFirstPage=footer, onLaterPages=footer)
+    doc.build(E, onFirstPage=footer, onLaterPages=footer,
+              canvasmaker=make_page_number_canvas(landscape(A4)[0]))

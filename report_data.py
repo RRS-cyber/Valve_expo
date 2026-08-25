@@ -207,6 +207,18 @@ def _collect_resource_test(window) -> dict:
             "cycles": cycle_count or "—",
         })
 
+    # 5-й столбец — одновременное нагружение (ЛП + ПП), хранится в tableWidget_4 col=4
+    both_diff = _cell(table, 0, 4)
+    both_cyc = _cell(table, 1, 4)
+    if both_diff or both_cyc:
+        has_data = True
+    rows.append({
+        "code": "ЛП+ПП",
+        "name": "Одновр. (ЛП+ПП)",
+        "diff_pressure": both_diff or "—",
+        "cycles": both_cyc or "—",
+    })
+
     summary = _text(getattr(window, 'labelResourceStatus', None)) or "Не проводилось"
     if summary != "Не проводилось":
         has_data = True
@@ -347,6 +359,39 @@ def _collect_series_number(window) -> str:
         return "—"
 
 
+def _build_signers(window, conducted_by, modified_by, date_end, date_modified) -> list:
+    """Готовые подписанты протокола (роль/ФИО/должность/факсимиле/дата).
+    Проводил → conducted_by @ date_end; Подготовил → modified_by @ date_modified;
+    Утвердил → пользователь с can_approve @ date_modified. Должность и факсимиле
+    подтягиваются из users по ФИО."""
+    db = getattr(getattr(window, '_parent', None), 'db', None)
+
+    def sig(role, fio, date):
+        info = db.get_user_signature(fio) if (db and fio) else None
+        info = info or {}
+        return {
+            "role": role,
+            "fio": info.get("fio") or (fio or ""),
+            "position": info.get("position") or "",
+            "facsimile": info.get("facsimile"),
+            "date": date or "",
+        }
+
+    signers = [
+        sig("Испытание проводил", conducted_by, date_end),
+        sig("Протокол подготовил", modified_by, date_modified),
+    ]
+    approver = (db.get_approver() if db else None) or {}
+    signers.append({
+        "role": "Утвердил",
+        "fio": approver.get("fio") or "",
+        "position": approver.get("position") or "",
+        "facsimile": approver.get("facsimile"),
+        "date": date_modified or "",
+    })
+    return signers
+
+
 class DataCollector:
     """Единственная точка входа для сбора данных отчёта из окна DetailWindow."""
 
@@ -451,6 +496,12 @@ class DataCollector:
             # «Протокол подготовил» — тот, кто последним изменял документ.
             "modified_by": _text(getattr(window, 'lineEditModifiedBy', None)),
         }
+        # Подписанты (роль/ФИО/должность/факсимиле/дата) — готовыми для отчёта.
+        date_modified = (window.dateEditLastModified.date().toString("dd.MM.yyyy")
+                         if getattr(window, 'dateEditLastModified', None) else "")
+        conclusion["signers"] = _build_signers(
+            window, conclusion["conducted_by"], conclusion["modified_by"],
+            header["date_end"], date_modified)
 
         return {
             "logo_bytes": _load_logo_bytes(),

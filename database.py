@@ -14,12 +14,15 @@ libpq.dll (нужна драйверу QPSQL) ищется автоматиче�
 установки PostgreSQL и добавляется в пути поиска DLL до открытия соединения.
 """
 from PySide6.QtSql import QSqlDatabase, QSqlQuery
+from PySide6.QtCore import QByteArray
 from typing import List, Tuple, Optional
 import bcrypt
 import json
 import os
 import sys
 import glob
+from app_paths import app_dir, bundle_dir, is_frozen
+from debug_log import log
 
 
 # ── Индексы полей во ВХОДНОМ кортеже insert_test/update_test (36 элементов) ──
@@ -84,6 +87,13 @@ def _prepare_libpq(config: dict) -> None:
     override = config.get("libpq_dir")
     if override and os.path.isdir(override):
         dirs.append(override)
+    # В собранном .exe libpq и её спутники (libcrypto/libssl/libintl/libiconv)
+    # вшиты в бандл — PostgreSQL на клиентских машинах не установлен, поэтому
+    # папку бандла (и папку рядом с .exe) добавляем в поиск DLL ПЕРВОЙ.
+    if is_frozen():
+        for d in (bundle_dir(), app_dir()):
+            if os.path.isdir(d):
+                dirs.append(d)
     dirs.extend(_find_libpq_dirs())
     for d in dirs:
         try:
@@ -159,6 +169,7 @@ def _load_json(value, default):
 class Database:
     def __init__(self, config_path: str = "db_config.json"):
         cfg = self._load_config(config_path)
+        self.cfg = cfg  # доступен снаружи (напр. main.py читает min_version_file)
         _prepare_libpq(cfg)
 
         self.db = QSqlDatabase.addDatabase("QPSQL")
@@ -179,7 +190,9 @@ class Database:
     # ------------------------------------------------------------------
     @staticmethod
     def _load_config(config_path: str) -> dict:
-        here = os.path.dirname(os.path.abspath(__file__))
+        # db_config.json лежит РЯДОМ с .exe (в dev — в корне проекта): один конфиг
+        # на всех, host = сетевой IP сервера с БД. См. app_paths.app_dir().
+        here = app_dir()
         path = config_path if os.path.isabs(config_path) else os.path.join(here, config_path)
         if not os.path.isfile(path):
             raise FileNotFoundError(
@@ -187,6 +200,20 @@ class Database:
             )
         with open(path, encoding="utf-8") as f:
             return json.load(f)
+
+    def get_schema_version(self) -> int:
+        """Текущая версия структуры БД (MAX из таблицы schema_version).
+
+        0 — если таблицы нет или прочитать не удалось. Используется для сверки с
+        version.SCHEMA_VERSION при старте (совместимость программы и базы).
+        """
+        try:
+            q = QSqlQuery(self.db)
+            if q.exec("SELECT COALESCE(MAX(version), 0) FROM schema_version") and q.next():
+                return int(q.value(0))
+        except Exception:
+            pass
+        return 0
 
     def _table_exists(self, name: str) -> bool:
         q = QSqlQuery(self.db)
@@ -200,8 +227,9 @@ class Database:
         """Если таблиц ещё нет — применяет schema.sql (создание с нуля)."""
         if self._table_exists("tests"):
             return
-        here = os.path.dirname(os.path.abspath(__file__))
-        schema_path = os.path.join(here, "schema.sql")
+        # schema.sql — read-only ресурс, вшит в бандл. Читается только на пустой
+        # БД (первый запуск на сервере); на клиентах tests уже есть → выходим выше.
+        schema_path = os.path.join(bundle_dir(), "schema.sql")
         with open(schema_path, encoding="utf-8") as f:
             raw = f.read()
         # Убираем построчные комментарии и внешнюю транзакцию (обернём своей)
@@ -445,6 +473,123 @@ class Database:
         query.bindValue(1, hashed.decode('utf-8'))
         query.bindValue(2, role)
         query.exec()
+
+    # ------------------------------------------------------------------
+    #  Подписанты отчётов (должность/факсимиле по ФИО, утверждающий)
+    # ------------------------------------------------------------------
+    def get_user_signature(self, fio: str) -> Optional[dict]:
+        """По ФИО — данные для подписи: {fio, position, facsimile(bytes|None),
+        can_approve}. None, если пользователь не найден или ФИО пустое."""
+        if not fio or not str(fio).strip():
+            return None
+        q = QSqlQuery(self.db)
+        q.prepare("SELECT fio, position, can_approve, facsimile FROM users WHERE fio = ?")
+        q.bindValue(0, str(fio).strip())
+        if not (q.exec() and q.next()):
+            return None
+        fax = q.value(3)
+        fax_bytes = bytes(fax) if isinstance(fax, QByteArray) and not fax.isEmpty() else None
+        return {
+            "fio": q.value(0) or "",
+            "position": q.value(1) or "",
+            "can_approve": bool(q.value(2)),
+            "facsimile": fax_bytes,
+        }
+
+    def get_approver(self) -> Optional[dict]:
+        """Единственный утверждающий (can_approve = TRUE): {fio, position,
+        facsimile}. None, если такого пользователя нет. Утверждающий один
+        (по договорённости); при нескольких берём первого по ФИО."""
+        q = QSqlQuery(self.db)
+        q.exec("SELECT fio, position, facsimile FROM users "
+               "WHERE can_approve = TRUE AND active = TRUE ORDER BY fio LIMIT 1")
+        if not q.next():
+            return None
+        fax = q.value(2)
+        fax_bytes = bytes(fax) if isinstance(fax, QByteArray) and not fax.isEmpty() else None
+        return {
+            "fio": q.value(0) or "",
+            "position": q.value(1) or "",
+            "facsimile": fax_bytes,
+        }
+
+    def count_user_references(self, fio: str) -> int:
+        """Сколько испытаний ссылаются на этого пользователя как исполнителя/
+        подписанта (conducted_by/modified_by/issued_by). Нужно, чтобы решить:
+        архивировать (если есть ссылки) или можно удалять насовсем."""
+        if not fio:
+            return 0
+        q = QSqlQuery(self.db)
+        q.prepare("SELECT COUNT(*) FROM tests "
+                  "WHERE conducted_by = ? OR modified_by = ? OR issued_by = ?")
+        q.bindValue(0, fio); q.bindValue(1, fio); q.bindValue(2, fio)
+        if q.exec() and q.next():
+            return int(q.value(0))
+        return 0
+
+    def set_user_active(self, user_id: int, active: bool) -> None:
+        q = QSqlQuery(self.db)
+        q.prepare("UPDATE users SET active = ? WHERE id = ?")
+        q.bindValue(0, bool(active)); q.bindValue(1, user_id)
+        q.exec()
+
+    # ------------------------------------------------------------------
+    #  Блокировка одновременного редактирования испытания (test_locks)
+    # ------------------------------------------------------------------
+    LOCK_STALE_SECONDS = 180   # замок «протухает» через 3 мин без пульса
+
+    def acquire_test_lock(self, test_id: int, fio: str) -> Optional[str]:
+        """Пытается занять испытание на редактирование. Возвращает ФИО текущего
+        держателя, если оно уже занято ДРУГИМ пользователем (свежий замок);
+        иначе занимает/обновляет замок за собой и возвращает None. Протухшие
+        замки (нет пульса дольше LOCK_STALE_SECONDS) снимаются автоматически."""
+        if not test_id:
+            return None
+        self.db.transaction()
+        try:
+            q = QSqlQuery(self.db)
+            q.prepare("DELETE FROM test_locks WHERE heartbeat < now() - (? * interval '1 second')")
+            q.bindValue(0, self.LOCK_STALE_SECONDS)
+            q.exec()
+
+            q2 = QSqlQuery(self.db)
+            q2.prepare("SELECT fio FROM test_locks WHERE test_id = ?")
+            q2.bindValue(0, test_id)
+            if not q2.exec():
+                log(f"[LOCK] SELECT holder FAILED test_id={test_id}: {q2.lastError().text()}")
+            holder = q2.value(0) if q2.next() else None
+            log(f"[LOCK] acquire test_id={test_id} me='{fio}' holder='{holder}'")
+            if holder and holder != fio:
+                self.db.commit()
+                return holder
+
+            q3 = QSqlQuery(self.db)
+            q3.prepare("INSERT INTO test_locks (test_id, fio, opened_at, heartbeat) "
+                       "VALUES (?, ?, now(), now()) "
+                       "ON CONFLICT (test_id) DO UPDATE SET fio = EXCLUDED.fio, heartbeat = now()")
+            q3.bindValue(0, test_id); q3.bindValue(1, fio)
+            if not q3.exec():
+                log(f"[LOCK] INSERT/UPSERT FAILED test_id={test_id}: {q3.lastError().text()}")
+            self.db.commit()
+            return None
+        except Exception as e:
+            self.db.rollback()
+            log(f"[LOCK] acquire EXCEPTION test_id={test_id}: {e}")
+            return None
+
+    def refresh_test_lock(self, test_id: int, fio: str) -> None:
+        """Продлевает замок (обновляет heartbeat), пока окно редактирования открыто."""
+        q = QSqlQuery(self.db)
+        q.prepare("UPDATE test_locks SET heartbeat = now() WHERE test_id = ? AND fio = ?")
+        q.bindValue(0, test_id); q.bindValue(1, fio)
+        q.exec()
+
+    def release_test_lock(self, test_id: int, fio: str) -> None:
+        """Снимает замок при закрытии окна редактирования."""
+        q = QSqlQuery(self.db)
+        q.prepare("DELETE FROM test_locks WHERE test_id = ? AND fio = ?")
+        q.bindValue(0, test_id); q.bindValue(1, fio)
+        q.exec()
 
     # ------------------------------------------------------------------
     #  Серии испытаний
@@ -1362,8 +1507,29 @@ class Database:
                 "conclusion":        row[22],
                 "status":            row[27],
                 "cycles":            row[19],
+                "last_modified":     row[23],
+                "modified_by":       row[24],
             })
         return result
+
+    def build_series_signers(self, prepared_fio: str, date_str: str) -> list:
+        """Подписанты для отчётов серии/линейки: Подготовил (последний редактор
+        серии) и Утвердил (утверждающий). Оба с датой date_str. Должность и
+        факсимиле подтягиваются из users."""
+        prep = self.get_user_signature(prepared_fio) or {}
+        appr = self.get_approver() or {}
+        return [
+            {"role": "Подготовил",
+             "fio": prep.get("fio") or (prepared_fio or ""),
+             "position": prep.get("position") or "",
+             "facsimile": prep.get("facsimile"),
+             "date": date_str or ""},
+            {"role": "Утвердил",
+             "fio": appr.get("fio") or "",
+             "position": appr.get("position") or "",
+             "facsimile": appr.get("facsimile"),
+             "date": date_str or ""},
+        ]
 
     def merge_groups(self, group_id_from: int, group_id_to: int) -> bool:
         series_to = self.get_series_number(group_id_to)

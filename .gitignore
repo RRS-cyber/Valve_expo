@@ -35,3 +35,7 @@ backups/*.dump
 
 # Настройки IDE
 .vscode/
+
+# Сборка PyInstaller (артефакты не храним в git; .spec — храним)
+build/
+dist/

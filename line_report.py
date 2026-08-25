@@ -23,7 +23,7 @@ from reportlab.platypus import (
 )
 
 from report import (
-    _register_fonts, FONT, FONT_BOLD,
+    _register_fonts, FONT, FONT_BOLD, make_page_number_canvas, _signature_block,
     C_TEXT, C_MUTED, C_LABEL, C_BORDER, C_BADGE_BG, C_BADGE_TEXT, C_HEADER_1,
 )
 # Стили, таблица-хронология и цвета статусов — из отчёта по серии (единый вид).
@@ -199,51 +199,13 @@ def _characteristic(st, text: str):
 # ─────────────────────────────────────────────────────────────────────────────
 # ПОДПИСИ
 # ─────────────────────────────────────────────────────────────────────────────
-def _signatures(st, page_width):
-    cap = ParagraphStyle("s_sign_cap", parent=st["base"], fontSize=6.5, leading=8,
-                         alignment=TA_CENTER, textColor=C_LABEL)
-    role = ParagraphStyle("s_sign_role", parent=st["base"], fontName=FONT_BOLD,
-                          fontSize=8.5, textColor=C_TEXT)
-
-    # Колонки: 0=роль, 1=должность, 2=разрыв, 3=ФИО, 4=разрыв, 5=подпись,
-    # 6=разрыв, 7=дата. Разрывы нужны, чтобы линии полей НЕ сливались в одну.
-    def role_row(name):
-        return [Paragraph(name, role), "", "", "", "", "", "", ""]
-
-    def cap_row():
-        return ["", Paragraph("(должность)", cap), "",
-                Paragraph("(ФИО)", cap), "",
-                Paragraph("(подпись)", cap), "",
-                Paragraph("(дата)", cap)]
-
-    widths = [page_width * w for w in
-              (0.10, 0.235, 0.03, 0.235, 0.03, 0.17, 0.03, 0.16)]
-    data = [role_row("Подготовил:"), cap_row(),
-            ["", "", "", "", "", "", "", ""],
-            role_row("Утвердил:"), cap_row()]
-    t = Table(data, colWidths=widths)
-    # Отдельная линия под каждым полем (колонки 1,3,5,7), в строках 0 и 3.
-    field_cols = (1, 3, 5, 7)
-    style = [
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("TOPPADDING", (0, 0), (-1, 0), 18), ("TOPPADDING", (0, 3), (-1, 3), 18),
-    ]
-    for c in field_cols:
-        style.append(("LINEBELOW", (c, 0), (c, 0), 0.7, C_TEXT))
-        style.append(("LINEBELOW", (c, 3), (c, 3), 0.7, C_TEXT))
-    t.setStyle(TableStyle(style))
-    return t
+# (Блок подписей теперь общий — report._signature_block, с факсимиле и авто-данными.)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # КОЛОНТИТУЛ
 # ─────────────────────────────────────────────────────────────────────────────
 def _make_footer(data: dict):
-    page_w, _ = landscape(A4)
-
     def _footer(canvas, doc):
         canvas.saveState()
         canvas.setFont(FONT, 7)
@@ -251,7 +213,7 @@ def _make_footer(data: dict):
         canvas.drawString(14 * mm, 8 * mm,
                           f"Отчёт по линейке {data['family_number']} · "
                           f"{data['product']} · сформировано автоматически из карты линейки")
-        canvas.drawRightString(page_w - 14 * mm, 8 * mm, f"Лист {doc.page}")
+        # «Лист N / M» рисует make_page_number_canvas (итог известен только в конце).
         canvas.restoreState()
 
     return _footer
@@ -303,8 +265,13 @@ def generate_line_pdf(data: dict, output_path: str):
         tbl.splitInRow = 1
         E.append(tbl)
 
-    E.append(Spacer(1, 8 * mm))
-    E.append(_signatures(st, page_width))
+    # Подписи (Подготовил / Утвердил) — обе держатся вместе (KeepTogether),
+    # переносятся на следующий лист парой, если не помещаются.
+    signers = data.get("signers") or []
+    if signers:
+        E.append(Spacer(1, 8 * mm))
+        E.append(KeepTogether(_signature_block(page_width, signers)))
 
     footer = _make_footer(data)
-    doc.build(E, onFirstPage=footer, onLaterPages=footer)
+    doc.build(E, onFirstPage=footer, onLaterPages=footer,
+              canvasmaker=make_page_number_canvas(landscape(A4)[0]))
